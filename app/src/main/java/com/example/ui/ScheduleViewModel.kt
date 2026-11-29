@@ -78,6 +78,7 @@ data class ScheduleUiState(
     val editingSchedule: ScheduleEntity? = null,
     val quickActionSchedule: ScheduleEntity? = null,
     val reReminderVersion: Int = 0,
+    val isInitializing: Boolean = false,
 ) {
     val isDayScopedFilter: Boolean
         get() = selectedFilter == ScheduleFilter.TODAY ||
@@ -276,6 +277,7 @@ class ScheduleViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = ScheduleUiState(
+            isInitializing = true,
             permissionStatus = liveUpdateManager.refreshPermissionStatus(),
             activeLiveActivity = liveUpdateManager.activeLiveActivity.value,
         ),

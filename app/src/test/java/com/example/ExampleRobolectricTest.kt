@@ -1894,6 +1894,7 @@ class ExampleRobolectricTest {
     @Test
     fun `live update manager alerts on prep to active transition and coordinator stops test preview restoring real schedule`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        (context.applicationContext as? ScheduleApp)?.let { kotlinx.coroutines.runBlocking { it.awaitInitialSync() } }
         val db = androidx.room.Room.inMemoryDatabaseBuilder(
             context,
             com.example.data.ScheduleDatabase::class.java,
@@ -2010,6 +2011,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appContext = ApplicationProvider.getApplicationContext<android.app.Application>()
         org.robolectric.Shadows.shadowOf(appContext).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        (appContext as? ScheduleApp)?.let { kotlinx.coroutines.runBlocking { it.awaitInitialSync() } }
 
         val manager = com.example.notification.LiveUpdateManager(context)
         manager.ensureNotificationChannel()
@@ -2208,6 +2210,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appContext = ApplicationProvider.getApplicationContext<android.app.Application>()
         org.robolectric.Shadows.shadowOf(appContext).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        (appContext as? ScheduleApp)?.let { kotlinx.coroutines.runBlocking { it.awaitInitialSync() } }
 
         val db = androidx.room.Room.inMemoryDatabaseBuilder(
             context,
@@ -2288,6 +2291,7 @@ class ExampleRobolectricTest {
     fun `guard service triggerTimeTickSync drives live update notification from prep to active`() {
         val app = ApplicationProvider.getApplicationContext<ScheduleApp>()
         org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        kotlinx.coroutines.runBlocking { app.awaitInitialSync() }
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         val shadowNm = org.robolectric.Shadows.shadowOf(nm)
 
@@ -2346,11 +2350,12 @@ class ExampleRobolectricTest {
             assertTrue("Expected ScheduleGuardService TIME_TICK sync to transition Live Update into 进行中", transitioned)
         } finally {
             serviceController.destroy()
-            if (insertedId != 0L) {
-                kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.runBlocking {
+                if (insertedId != 0L) {
                     scheduleDao.deleteById(insertedId)
-                    app.container.liveUpdateManager.cancelLiveUpdate()
                 }
+                app.container.preferencesRepository.setBackgroundGuardEnabled(false)
+                app.container.liveUpdateManager.cancelLiveUpdate()
             }
         }
     }
@@ -2360,6 +2365,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appContext = ApplicationProvider.getApplicationContext<android.app.Application>()
         org.robolectric.Shadows.shadowOf(appContext).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        (appContext as? ScheduleApp)?.let { kotlinx.coroutines.runBlocking { it.awaitInitialSync() } }
 
         val manager = com.example.notification.LiveUpdateManager(context)
         manager.ensureNotificationChannel()

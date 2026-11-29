@@ -54,7 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -679,7 +679,7 @@ private fun InlineSubDisclosureCard(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val haptics = rememberAppHaptics()
-    val rotation by animateFloatAsState(
+    val rotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "inline_sub_disclosure_arrow",
@@ -728,7 +728,9 @@ private fun InlineSubDisclosureCard(
                     tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(20.dp)
-                        .rotate(rotation),
+                        .graphicsLayer {
+                            rotationZ = rotationState.value
+                        },
                 )
             }
 

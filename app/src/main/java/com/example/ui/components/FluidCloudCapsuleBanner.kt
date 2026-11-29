@@ -45,12 +45,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,7 +112,7 @@ fun FluidCloudCapsuleBanner(
         animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
         label = "fluid_cloud_border",
     )
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = (item.progressPermille(nowMillis) / 1000f).coerceIn(0f, 1f),
         animationSpec = FlowMotion.standardSpring(),
         label = "fluid_cloud_progress",
@@ -129,7 +129,7 @@ fun FluidCloudCapsuleBanner(
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "fluid_cloud_live_dot")
-    val pulseAlpha by pulseTransition.animateFloat(
+    val pulseAlphaState = pulseTransition.animateFloat(
         initialValue = 0.4f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -138,7 +138,7 @@ fun FluidCloudCapsuleBanner(
         ),
         label = "fluid_cloud_dot_alpha",
     )
-    val glowAlpha by pulseTransition.animateFloat(
+    val glowAlphaState = pulseTransition.animateFloat(
         initialValue = if (flowColors.isDark) 0.10f else 0.07f,
         targetValue = if (flowColors.isDark) 0.22f else 0.14f,
         animationSpec = infiniteRepeatable(
@@ -175,6 +175,7 @@ fun FluidCloudCapsuleBanner(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
+                    val glowAlpha = glowAlphaState.value
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
@@ -218,7 +219,9 @@ fun FluidCloudCapsuleBanner(
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
-                                .alpha(pulseAlpha)
+                                .graphicsLayer {
+                                    alpha = pulseAlphaState.value
+                                }
                                 .clip(CircleShape)
                                 .background(colorScheme.onPrimary),
                         )
@@ -351,27 +354,15 @@ fun FluidCloudCapsuleBanner(
             }
 
             // Sleek live progress track along the bottom edge of the Fluid Cloud banner
-            Box(
+            FlowLinearProgressBar(
+                progress = { animatedProgressState.value.coerceIn(0.03f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(animatedProgress.coerceIn(0.03f, 1f))
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(animatedSecondary, animatedAccent),
-                            ),
-                        ),
-                )
-            }
+                    .height(4.dp),
+                color = animatedAccent,
+            )
         }
     }
 }

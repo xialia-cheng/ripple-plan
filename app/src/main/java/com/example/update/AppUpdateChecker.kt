@@ -1,5 +1,11 @@
 package com.example.update
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.data.UpdateMirrorSource
 import kotlinx.coroutines.CancellationException
@@ -12,11 +18,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.Locale
 
 data class ReleaseInfo(
     val tagName: String,
@@ -33,6 +44,21 @@ sealed interface UpdateCheckResult {
     data class Error(val message: String) : UpdateCheckResult
 }
 
+sealed interface ApkDownloadResult {
+    data class Success(
+        val apkFile: File,
+        val totalBytes: Long,
+    ) : ApkDownloadResult
+
+    data class Error(val message: String) : ApkDownloadResult
+}
+
+sealed interface ApkInstallLaunchResult {
+    data object Launched : ApkInstallLaunchResult
+    data object PermissionRequired : ApkInstallLaunchResult
+    data class Error(val message: String) : ApkInstallLaunchResult
+}
+
 object AppUpdateChecker {
     const val REPO_URL = "https://github.com/xialia-cheng/ripple-plan"
     const val RELEASES_PAGE_URL = "$REPO_URL/releases"
@@ -44,6 +70,42 @@ object AppUpdateChecker {
 
     internal const val CONNECT_TIMEOUT_MS = 3_000
     internal const val READ_TIMEOUT_MS = 3_000
+    internal const val DOWNLOAD_CONNECT_TIMEOUT_MS = 10_000
+    internal const val DOWNLOAD_READ_TIMEOUT_MS = 15_000
+    private const val MAX_DOWNLOAD_REDIRECTS = 8
+    internal const val UPDATES_DIR_NAME = "updates"
+
+    fun resolveUpdatesDir(cacheDir: File): File = File(cacheDir, UPDATES_DIR_NAME)
+
+    fun resolveTargetApkFile(cacheDir: File, release: ReleaseInfo): File {
+        val rawVersion = normalizeVersionDisplay(release.versionName)
+            .ifBlank { normalizeVersionDisplay(release.tagName) }
+            .ifBlank { "latest" }
+        val safeVersion = rawVersion.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(resolveUpdatesDir(cacheDir), "RipplePlan-v$safeVersion.apk")
+    }
+
+    fun cleanupOldUpdateApks(
+        cacheDir: File,
+        keepFileName: String? = null,
+    ) {
+        val updatesDir = resolveUpdatesDir(cacheDir)
+        if (!updatesDir.exists() || !updatesDir.isDirectory) return
+        updatesDir.listFiles()?.forEach { file ->
+            if (file.isFile && (keepFileName == null || file.name != keepFileName)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        val safeBytes = bytes.coerceAtLeast(0L)
+        return when {
+            safeBytes < 1024L -> "${safeBytes} B"
+            safeBytes < 1024L * 1024L -> String.format(Locale.US, "%.0f KB", safeBytes / 1024.0)
+            else -> String.format(Locale.US, "%.1f MB", safeBytes / (1024.0 * 1024.0))
+        }
+    }
 
     fun resolveDownloadUrl(
         release: ReleaseInfo,
@@ -301,5 +363,307 @@ object AppUpdateChecker {
             if (cmp != 0) return cmp
         }
         return 0
+    }
+
+    internal data class ApkHttpResponse(
+        val contentLength: Long,
+        val contentType: String?,
+        val inputStream: InputStream,
+        val disconnect: () -> Unit,
+    )
+
+    suspend fun downloadApkToFile(
+        release: ReleaseInfo,
+        mirrorSource: UpdateMirrorSource,
+        cacheDir: File,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, progress: Float?) -> Unit,
+    ): ApkDownloadResult = downloadApkWithStreamOpener(
+        release = release,
+        mirrorSource = mirrorSource,
+        cacheDir = cacheDir,
+        ioDispatcher = ioDispatcher,
+        onProgress = onProgress,
+        streamOpener = ::openApkHttpStream,
+    )
+
+    internal suspend fun downloadApkWithStreamOpener(
+        release: ReleaseInfo,
+        mirrorSource: UpdateMirrorSource,
+        cacheDir: File,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, progress: Float?) -> Unit,
+        streamOpener: (url: String, userAgent: String, onConnectionReady: (HttpURLConnection) -> Unit) -> ApkHttpResponse,
+    ): ApkDownloadResult = withContext(ioDispatcher) {
+        if (!release.hasApkAsset) {
+            return@withContext ApkDownloadResult.Error("当前版本未附带 APK 安装包，请点击发布页查看")
+        }
+
+        val resolvedUrl = resolveDownloadUrl(release, mirrorSource)
+        if (!resolvedUrl.startsWith("https://") && !resolvedUrl.startsWith("http://")) {
+            return@withContext ApkDownloadResult.Error("更新下载地址无效，请切换线路或前往发布页下载")
+        }
+
+        val updatesDir = resolveUpdatesDir(cacheDir)
+        if (!updatesDir.exists() && !updatesDir.mkdirs() && !updatesDir.exists()) {
+            return@withContext ApkDownloadResult.Error("无法创建更新缓存目录，请检查存储空间")
+        }
+
+        val targetFile = resolveTargetApkFile(cacheDir, release)
+        val partFile = File(updatesDir, "${targetFile.name}.part")
+        cleanupOldUpdateApks(cacheDir, keepFileName = null)
+        runCatching { partFile.delete() }
+
+        var activeConnection: HttpURLConnection? = null
+        var openedResponse: ApkHttpResponse? = null
+        val cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { activeConnection?.disconnect() }
+                runCatching { openedResponse?.disconnect?.invoke() }
+            }
+        }
+
+        var downloadSucceeded = false
+        try {
+            ensureActive()
+            val response = streamOpener(
+                resolvedUrl,
+                "RipplePlan-Android/${BuildConfig.VERSION_NAME}",
+            ) { connection ->
+                activeConnection = connection
+            }
+            openedResponse = response
+
+            val contentType = response.contentType.orEmpty().lowercase(Locale.ROOT)
+            if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                return@withContext ApkDownloadResult.Error("当前线路返回了网页内容，请切换其他线路或前往发布页下载")
+            }
+
+            val totalBytes = response.contentLength.takeIf { it > 0L } ?: -1L
+            onProgress(0L, totalBytes, if (totalBytes > 0L) 0f else null)
+
+            var downloadedBytes = 0L
+            var lastReportedBytes = 0L
+            val magicBytes = ByteArray(2)
+            var magicReadCount = 0
+
+            BufferedInputStream(response.inputStream).use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val bytesRead = input.read(buffer)
+                        if (bytesRead < 0) break
+                        if (bytesRead == 0) continue
+
+                        if (magicReadCount < 2) {
+                            val needed = minOf(2 - magicReadCount, bytesRead)
+                            for (i in 0 until needed) {
+                                magicBytes[magicReadCount + i] = buffer[i]
+                            }
+                            magicReadCount += needed
+                            if (magicReadCount == 2 &&
+                                (magicBytes[0] != 0x50.toByte() || magicBytes[1] != 0x4B.toByte())
+                            ) {
+                                return@withContext ApkDownloadResult.Error(
+                                    "下载文件校验失败（非有效 APK 包），请切换线路或前往发布页下载",
+                                )
+                            }
+                        }
+
+                        output.write(buffer, 0, bytesRead)
+                        downloadedBytes += bytesRead
+
+                        val shouldReport = totalBytes in 1L..(64L * 1024L) ||
+                            totalBytes <= 0L ||
+                            downloadedBytes - lastReportedBytes >= 32L * 1024L ||
+                            downloadedBytes == totalBytes
+                        if (shouldReport) {
+                            lastReportedBytes = downloadedBytes
+                            val progress = if (totalBytes > 0L) {
+                                (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                null
+                            }
+                            onProgress(downloadedBytes, totalBytes, progress)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+
+            ensureActive()
+
+            if (downloadedBytes <= 0L || magicReadCount < 2) {
+                return@withContext ApkDownloadResult.Error("安装包内容为空，请切换线路后重试")
+            }
+            if (totalBytes > 0L && downloadedBytes != totalBytes) {
+                return@withContext ApkDownloadResult.Error("安装包下载未完成，请重新下载或切换线路")
+            }
+
+            val finalTotal = if (totalBytes > 0L) totalBytes else downloadedBytes
+            onProgress(downloadedBytes, finalTotal, 1f)
+
+            if (targetFile.exists()) {
+                targetFile.delete()
+            }
+            val moved = partFile.renameTo(targetFile) || runCatching {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
+                true
+            }.getOrDefault(false)
+
+            if (!moved || !targetFile.exists()) {
+                return@withContext ApkDownloadResult.Error("保存更新安装包失败，请检查存储空间")
+            }
+
+            cleanupOldUpdateApks(cacheDir, keepFileName = targetFile.name)
+            downloadSucceeded = true
+            ApkDownloadResult.Success(
+                apkFile = targetFile,
+                totalBytes = downloadedBytes,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: SocketTimeoutException) {
+            ApkDownloadResult.Error("下载超时，请尝试切换高速镜像或稳定镜像重试")
+        } catch (_: UnknownHostException) {
+            ApkDownloadResult.Error("当前无网络连接或镜像域名不可达，请检查网络后重试")
+        } catch (io: IOException) {
+            ApkDownloadResult.Error(io.message?.takeIf { it.isNotBlank() } ?: "安装包下载中断，请检查网络后重试")
+        } catch (_: Exception) {
+            ApkDownloadResult.Error("安装包下载失败，可切换线路重试或前往发布页下载")
+        } finally {
+            cancelHook?.dispose()
+            runCatching { openedResponse?.inputStream?.close() }
+            runCatching { openedResponse?.disconnect?.invoke() }
+            runCatching { activeConnection?.disconnect() }
+            if (!downloadSucceeded) {
+                runCatching { partFile.delete() }
+            }
+        }
+    }
+
+    private fun openApkHttpStream(
+        startUrl: String,
+        userAgent: String,
+        onConnectionReady: (HttpURLConnection) -> Unit,
+    ): ApkHttpResponse {
+        var currentUrl = URL(startUrl)
+        var redirects = 0
+        while (true) {
+            val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = DOWNLOAD_CONNECT_TIMEOUT_MS
+                readTimeout = DOWNLOAD_READ_TIMEOUT_MS
+                useCaches = false
+                setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                setRequestProperty("User-Agent", userAgent)
+            }
+            onConnectionReady(connection)
+
+            val code = connection.responseCode
+            if (code in setOf(
+                    HttpURLConnection.HTTP_MOVED_PERM,
+                    HttpURLConnection.HTTP_MOVED_TEMP,
+                    HttpURLConnection.HTTP_SEE_OTHER,
+                    307,
+                    308,
+                )
+            ) {
+                val location = connection.getHeaderField("Location")
+                runCatching { connection.disconnect() }
+                if (location.isNullOrBlank()) {
+                    throw IOException("下载重定向地址为空")
+                }
+                redirects += 1
+                if (redirects > MAX_DOWNLOAD_REDIRECTS) {
+                    throw IOException("下载重定向次数过多，请切换其他线路")
+                }
+                currentUrl = URL(currentUrl, location)
+                continue
+            }
+
+            if (code != HttpURLConnection.HTTP_OK) {
+                runCatching { connection.errorStream?.close() }
+                runCatching { connection.disconnect() }
+                val message = when (code) {
+                    404 -> "更新包文件暂不可用（HTTP 404），请切换线路或前往发布页下载"
+                    403, 429 -> "当前线路下载请求受限（HTTP $code），请切换线路后重试"
+                    else -> "下载失败（HTTP $code），请切换线路后重试"
+                }
+                throw IOException(message)
+            }
+
+            val contentLength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connection.contentLengthLong
+            } else {
+                connection.contentLength.toLong()
+            }
+            return ApkHttpResponse(
+                contentLength = contentLength,
+                contentType = connection.contentType,
+                inputStream = connection.inputStream,
+                disconnect = { runCatching { connection.disconnect() } },
+            )
+        }
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun buildUnknownSourcesSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            )
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            )
+        }
+    }
+
+    fun resolveApkContentUri(context: Context, apkFile: File): Uri {
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+    }
+
+    fun buildInstallApkIntent(context: Context, apkFile: File): Intent {
+        val apkUri = resolveApkContentUri(context, apkFile)
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun launchApkInstaller(context: Context, apkFile: File): ApkInstallLaunchResult {
+        if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
+            return ApkInstallLaunchResult.Error("安装包文件不存在或已失效，请重新下载")
+        }
+        if (!canRequestPackageInstalls(context)) {
+            return ApkInstallLaunchResult.PermissionRequired
+        }
+        return runCatching {
+            val installIntent = buildInstallApkIntent(context, apkFile)
+            context.startActivity(installIntent)
+            ApkInstallLaunchResult.Launched
+        }.getOrElse { error ->
+            ApkInstallLaunchResult.Error(
+                "无法调起系统安装器：${error.localizedMessage ?: "请在发布页下载安装"}",
+            )
+        }
     }
 }

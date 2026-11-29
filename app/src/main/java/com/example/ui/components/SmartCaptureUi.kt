@@ -1,6 +1,12 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +38,6 @@ import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -178,19 +183,28 @@ fun QuickSmartInputBar(
                     )
                     .testTag("quick_smart_submit_button"),
             ) {
-                if (isParsing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colorScheme.onPrimary,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "解析并预览",
-                        tint = if (value.isNotBlank()) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                AnimatedContent(
+                    targetState = isParsing,
+                    transitionSpec = {
+                        fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(140, easing = FastOutSlowInEasing))
+                    },
+                    label = "quick_smart_submit_spinner",
+                ) { parsing ->
+                    if (parsing) {
+                        FlowCircularProgressBar(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colorScheme.onPrimary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "解析并预览",
+                            tint = if (value.isNotBlank()) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -362,22 +376,36 @@ fun SmartQuickCaptureSheet(
                     .testTag("quick_smart_submit_button"),
                 shape = MaterialTheme.shapes.medium,
             ) {
-                if (isParsing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colorScheme.onPrimary,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("正在智能解析与检测冲突...", fontWeight = FontWeight.Bold)
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("解析并预览（自动检测冲突）", fontWeight = FontWeight.Bold)
+                AnimatedContent(
+                    targetState = isParsing,
+                    transitionSpec = {
+                        fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(140, easing = FastOutSlowInEasing))
+                    },
+                    label = "smart_sheet_submit_spinner",
+                ) { parsing ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        if (parsing) {
+                            FlowCircularProgressBar(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = colorScheme.onPrimary,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("正在智能解析与检测冲突...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("解析并预览（自动检测冲突）", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -519,14 +547,34 @@ fun SmartDraftPreviewSheet(
                         contentColor = if (totalConflicts > 0) colorScheme.onTertiary else colorScheme.onPrimary,
                     ),
                 ) {
-                    Text(
-                        text = when {
-                            isSaving -> "正在保存..."
-                            totalConflicts > 0 -> "忽略 $totalConflicts 处冲突并创建"
-                            else -> "确认创建并注册闹钟"
+                    AnimatedContent(
+                        targetState = isSaving,
+                        transitionSpec = {
+                            fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(140, easing = FastOutSlowInEasing))
                         },
-                        fontWeight = FontWeight.Bold,
-                    )
+                        label = "smart_preview_confirm_loading",
+                    ) { saving ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (saving) {
+                                FlowCircularProgressBar(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (totalConflicts > 0) colorScheme.onTertiary else colorScheme.onPrimary,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("正在保存...", fontWeight = FontWeight.Bold)
+                            } else {
+                                Text(
+                                    text = if (totalConflicts > 0) "忽略 $totalConflicts 处冲突并创建" else "确认创建并注册闹钟",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

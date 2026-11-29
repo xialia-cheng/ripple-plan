@@ -52,16 +52,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -186,16 +187,21 @@ fun ScheduleItemCard(
         else -> tagColor
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "timeline_node_pulse")
-    val nodePulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.7f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "node_pulse_alpha",
-    )
+    val shouldPulseNode = !schedule.isCompleted && (isInProgress || isImminent)
+    val nodePulseAlphaState: State<Float>? = if (shouldPulseNode) {
+        val pulseTransition = rememberInfiniteTransition(label = "timeline_node_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "node_pulse_alpha",
+        )
+    } else {
+        null
+    }
 
     val cardShape = RoundedCornerShape(22.dp)
 
@@ -252,7 +258,7 @@ fun ScheduleItemCard(
             Column(
                 modifier = Modifier
                     .width(48.dp)
-                    .alpha(if (schedule.isCompleted) 0.5f else 1f),
+                    .graphicsLayer { alpha = if (schedule.isCompleted) 0.5f else 1f },
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -306,9 +312,10 @@ fun ScheduleItemCard(
                         )
                     }
 
-                    if (isInProgress || isImminent) {
+                    val pulseAlphaValue = nodePulseAlphaState?.value
+                    if (pulseAlphaValue != null) {
                         drawCircle(
-                            color = accent.copy(alpha = nodePulseAlpha * 0.45f),
+                            color = accent.copy(alpha = pulseAlphaValue * 0.45f),
                             radius = 8.dp.toPx(),
                             center = Offset(cx, cy),
                         )
@@ -405,7 +412,7 @@ fun ScheduleItemCard(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .alpha(if (schedule.isCompleted) 0.52f else 1f),
+                                .graphicsLayer { alpha = if (schedule.isCompleted) 0.52f else 1f },
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -591,29 +598,14 @@ fun ScheduleItemCard(
                         exit = shrinkVertically(animationSpec = FlowMotion.standardSpring()) + fadeOut(tween(160)),
                     ) {
                         val progress = schedule.uiProgressFraction(nowMillis).coerceIn(0.04f, 1f)
-                        Box(
+                        FlowLinearProgressBar(
+                            progress = { progress },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(colorScheme.surfaceContainerHigh),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(progress)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            colors = listOf(
-                                                flowColors.secondaryAccent,
-                                                flowColors.liveAccent,
-                                            ),
-                                        ),
-                                    ),
-                            )
-                        }
+                                .height(4.dp),
+                            color = accent,
+                        )
                     }
                 }
             }

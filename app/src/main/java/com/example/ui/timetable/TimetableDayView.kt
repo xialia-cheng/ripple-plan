@@ -2,6 +2,7 @@ package com.example.ui.timetable
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -61,8 +62,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -133,15 +134,19 @@ internal fun TimetableDayTimelineView(
             targetState = selectedDateMillis,
             transitionSpec = {
                 val movingForward = targetState > initialState
+                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                    durationMillis = 220,
+                    easing = FastOutSlowInEasing,
+                )
                 val enter = slideInHorizontally(
-                    animationSpec = tween(220),
-                    initialOffsetX = { width -> if (movingForward) width / 4 else -width / 4 },
-                ) + fadeIn(animationSpec = tween(200))
+                    animationSpec = slideSpec,
+                    initialOffsetX = { width -> if (movingForward) width / 8 else -width / 8 },
+                ) + fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing))
                 val exit = slideOutHorizontally(
-                    animationSpec = tween(180),
-                    targetOffsetX = { width -> if (movingForward) -width / 5 else width / 5 },
-                ) + fadeOut(animationSpec = tween(150))
-                enter togetherWith exit
+                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                    targetOffsetX = { width -> if (movingForward) -width / 10 else width / 10 },
+                ) + fadeOut(animationSpec = tween(160, easing = FastOutSlowInEasing))
+                (enter togetherWith exit) using SizeTransform(clip = false)
             },
             label = "timetable_day_slide",
         ) { targetDate ->
@@ -181,7 +186,7 @@ internal fun TimetableDayTimelineView(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                 // Day header summary & prev/next switcher
-                item(key = "day_header") {
+                item(key = "day_header", contentType = "day_header") {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = flowColors.cardElevated,
@@ -294,7 +299,7 @@ internal fun TimetableDayTimelineView(
 
                 // Section 1: Day Courses Timeline
                 if (dayCourses.isNotEmpty()) {
-                    item(key = "courses_section_label") {
+                    item(key = "courses_section_label", contentType = "day_section_label") {
                         DayTimelineSectionLabel(
                             icon = Icons.Rounded.School,
                             title = "当日课程",
@@ -304,6 +309,7 @@ internal fun TimetableDayTimelineView(
                     items(
                         items = dayCourses,
                         key = { "day_course_${it.id}" },
+                        contentType = { "day_course_card" },
                     ) { course ->
                         val isInWeek = course.isInWeek(displayedWeek)
                         val startSlot = timesBySection[course.startSection]
@@ -328,7 +334,7 @@ internal fun TimetableDayTimelineView(
 
                 // Section 2: Associated Schedules for this date
                 if (daySchedules.isNotEmpty()) {
-                    item(key = "schedules_section_label") {
+                    item(key = "schedules_section_label", contentType = "day_section_label") {
                         DayTimelineSectionLabel(
                             icon = Icons.Rounded.EventNote,
                             title = "当日关联日程",
@@ -338,6 +344,7 @@ internal fun TimetableDayTimelineView(
                     items(
                         items = daySchedules,
                         key = { "day_schedule_${it.id}" },
+                        contentType = { "day_schedule_card" },
                     ) { schedule ->
                         DayAssociatedScheduleCard(
                             schedule = schedule,
@@ -351,7 +358,7 @@ internal fun TimetableDayTimelineView(
 
                 // Empty State when neither courses nor schedules exist for this day
                 if (dayCourses.isEmpty() && daySchedules.isEmpty()) {
-                    item(key = "day_empty_state") {
+                    item(key = "day_empty_state", contentType = "day_empty_state") {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -507,7 +514,7 @@ private fun DayCourseTimelineCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isCurrentWeek) 1f else 0.68f)
+            .graphicsLayer { alpha = if (isCurrentWeek) 1f else 0.68f }
             .clip(shape)
             .combinedClickable(
                 onClick = {

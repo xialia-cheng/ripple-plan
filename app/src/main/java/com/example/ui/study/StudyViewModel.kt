@@ -41,6 +41,7 @@ data class StudyUiState(
     val linkDnd: Boolean = false,
     val dndLevel: DndLevel = DndLevel.PRIORITY,
     val hasDndPolicyAccess: Boolean = false,
+    val isInitializing: Boolean = false,
 ) {
     val activePhaseTotalMinutes: Int
         get() = when (currentPhase) {
@@ -132,7 +133,7 @@ class StudyViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = StudyUiState(),
+        initialValue = StudyUiState(isInitializing = true),
     )
 
     fun selectPresetMinutes(minutes: Int) {

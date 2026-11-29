@@ -23,12 +23,14 @@ import com.example.notification.BackgroundKeepAliveHelper
 import com.example.notification.LiveUpdateCoordinator
 import com.example.notification.ScheduleGuardService
 import com.example.notification.ScheduleGuardWorkScheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class TimetableViewMode(val label: String) {
     WEEK("周视图"),
@@ -48,6 +50,8 @@ data class TimetableUiState(
     val settings: AppSettings = AppSettings(),
     val nowMillis: Long = System.currentTimeMillis(),
     val reReminderVersion: Int = 0,
+    val isInitializing: Boolean = false,
+    val isBusy: Boolean = false,
 ) {
     val isViewingCurrentWeek: Boolean
         get() = displayedWeek == currentActualWeek
@@ -246,17 +250,25 @@ class TimetableViewModel(
     private val _selectedDateMillis = MutableStateFlow(DateTimeUtils.startOfDayMillis(System.currentTimeMillis()))
     private val _viewMode = MutableStateFlow(TimetableViewMode.WEEK)
     private val _reReminderVersion = MutableStateFlow(0)
+    private val _isBusy = MutableStateFlow(false)
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage
 
-    private val viewControlFlow = combine(
+    private val baseControlFlow = combine(
         preferencesRepository.settings,
         _selectedWeekOverride,
         _selectedDateMillis,
         _viewMode,
         _reReminderVersion,
     ) { settings, weekOverride, selectedDate, mode, reReminderVer ->
-        ViewControlState(settings, weekOverride, selectedDate, mode, reReminderVer)
+        ViewControlState(settings, weekOverride, selectedDate, mode, reReminderVer, false)
+    }
+
+    private val viewControlFlow = combine(
+        baseControlFlow,
+        _isBusy,
+    ) { control, busy ->
+        control.copy(isBusy = busy)
     }
 
     val uiState: StateFlow<TimetableUiState> = combine(
@@ -306,11 +318,13 @@ class TimetableViewModel(
             settings = settings,
             nowMillis = now,
             reReminderVersion = control.reReminderVersion,
+            isInitializing = false,
+            isBusy = control.isBusy,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = TimetableUiState(),
+        initialValue = TimetableUiState(isInitializing = true),
     )
 
     private data class ViewControlState(
@@ -319,6 +333,7 @@ class TimetableViewModel(
         val selectedDate: Long,
         val viewMode: TimetableViewMode,
         val reReminderVersion: Int,
+        val isBusy: Boolean,
     )
 
     init {
@@ -795,63 +810,84 @@ class TimetableViewModel(
     // --- Import / Export / Share ---
     fun importCsvText(rawText: String, replaceExisting: Boolean) {
         viewModelScope.launch {
-            val active = timetableRepository.ensureDefaultTimetableExists()
-            val sectionTimes = timetableRepository.getActiveSectionTimes()
-            val parsed = TimetableImportExport.parseCsvOrExcelText(rawText, active.id, sectionTimes)
-            if (parsed.isEmpty()) {
-                emitMessage("未识别到有效课程行，请检查 CSV/制表符格式")
-                return@launch
+            _isBusy.value = true
+            try {
+                val active = timetableRepository.ensureDefaultTimetableExists()
+                val sectionTimes = timetableRepository.getActiveSectionTimes()
+                val parsed = withContext(Dispatchers.Default) {
+                    TimetableImportExport.parseCsvOrExcelText(rawText, active.id, sectionTimes)
+                }
+                if (parsed.isEmpty()) {
+                    emitMessage("未识别到有效课程行，请检查 CSV/制表符格式")
+                    return@launch
+                }
+                val count = timetableRepository.importCoursesIntoActive(parsed, replaceExisting)
+                val weekHint = syncImportedVisibility(parsed)
+                emitMessage("成功导入 $count 门课程$weekHint")
+            } finally {
+                _isBusy.value = false
             }
-            val count = timetableRepository.importCoursesIntoActive(parsed, replaceExisting)
-            val weekHint = syncImportedVisibility(parsed)
-            emitMessage("成功导入 $count 门课程$weekHint")
         }
     }
 
     fun importHtmlText(htmlText: String, replaceExisting: Boolean) {
         viewModelScope.launch {
-            val active = timetableRepository.ensureDefaultTimetableExists()
-            val sectionTimes = timetableRepository.getActiveSectionTimes()
-            val parsed = TimetableImportExport.parseHtmlTimetable(htmlText, active.id, sectionTimes)
-            if (parsed.isEmpty()) {
-                emitMessage("未从 HTML 表格中解析到课程，请粘贴完整课表表格源码")
-                return@launch
+            _isBusy.value = true
+            try {
+                val active = timetableRepository.ensureDefaultTimetableExists()
+                val sectionTimes = timetableRepository.getActiveSectionTimes()
+                val parsed = withContext(Dispatchers.Default) {
+                    TimetableImportExport.parseHtmlTimetable(htmlText, active.id, sectionTimes)
+                }
+                if (parsed.isEmpty()) {
+                    emitMessage("未从 HTML 表格中解析到课程，请粘贴完整课表表格源码")
+                    return@launch
+                }
+                val count = timetableRepository.importCoursesIntoActive(parsed, replaceExisting)
+                val weekHint = syncImportedVisibility(parsed)
+                emitMessage("成功从 HTML 导入 $count 门课程$weekHint")
+            } finally {
+                _isBusy.value = false
             }
-            val count = timetableRepository.importCoursesIntoActive(parsed, replaceExisting)
-            val weekHint = syncImportedVisibility(parsed)
-            emitMessage("成功从 HTML 导入 $count 门课程$weekHint")
         }
     }
 
     fun importShareCode(code: String, createNewTimetable: Boolean) {
         viewModelScope.launch {
-            val active = timetableRepository.ensureDefaultTimetableExists()
-            val parsed = TimetableImportExport.parseShareCode(code, active.id)
-            if (parsed == null || parsed.courses.isEmpty()) {
-                emitMessage("分享口令无效或课程为空，请检查是否复制完整")
-                return@launch
+            _isBusy.value = true
+            try {
+                val active = timetableRepository.ensureDefaultTimetableExists()
+                val parsed = withContext(Dispatchers.Default) {
+                    TimetableImportExport.parseShareCode(code, active.id)
+                }
+                if (parsed == null || parsed.courses.isEmpty()) {
+                    emitMessage("分享口令无效或课程为空，请检查是否复制完整")
+                    return@launch
+                }
+                if (createNewTimetable) {
+                    val newName = parsed.timetableName ?: "分享导入课表"
+                    val newId = timetableRepository.createTimetable(
+                        name = newName,
+                        totalWeeks = parsed.totalWeeks ?: 20,
+                        activate = true,
+                    )
+                    timetableRepository.importCoursesIntoActive(
+                        courses = parsed.courses.map { it.copy(timetableId = newId) },
+                        replaceExisting = true,
+                        sectionTimes = parsed.sectionTimes.map { it.copy(timetableId = newId) },
+                    )
+                } else {
+                    timetableRepository.importCoursesIntoActive(
+                        courses = parsed.courses,
+                        replaceExisting = false,
+                        sectionTimes = parsed.sectionTimes,
+                    )
+                }
+                val weekHint = syncImportedVisibility(parsed.courses)
+                emitMessage("成功通过口令导入 ${parsed.courses.size} 门课程$weekHint")
+            } finally {
+                _isBusy.value = false
             }
-            if (createNewTimetable) {
-                val newName = parsed.timetableName ?: "分享导入课表"
-                val newId = timetableRepository.createTimetable(
-                    name = newName,
-                    totalWeeks = parsed.totalWeeks ?: 20,
-                    activate = true,
-                )
-                timetableRepository.importCoursesIntoActive(
-                    courses = parsed.courses.map { it.copy(timetableId = newId) },
-                    replaceExisting = true,
-                    sectionTimes = parsed.sectionTimes.map { it.copy(timetableId = newId) },
-                )
-            } else {
-                timetableRepository.importCoursesIntoActive(
-                    courses = parsed.courses,
-                    replaceExisting = false,
-                    sectionTimes = parsed.sectionTimes,
-                )
-            }
-            val weekHint = syncImportedVisibility(parsed.courses)
-            emitMessage("成功通过口令导入 ${parsed.courses.size} 门课程$weekHint")
         }
     }
 
@@ -884,20 +920,25 @@ class TimetableViewModel(
         mode: BackupRestoreMode = BackupRestoreMode.SMART_MERGE,
     ) {
         viewModelScope.launch {
-            val result = timetableRepository.restoreFullBackupWithMode(jsonText, mode)
-            if (result == null) {
-                emitMessage("JSON 备份格式无效，原有数据未作任何改动")
-            } else {
-                _selectedWeekOverride.value = null
-                _selectedDateMillis.value = DateTimeUtils.startOfDayMillis(System.currentTimeMillis())
-                val skippedPart = if (result.skippedDuplicates > 0) {
-                    "（已自动跳过 ${result.skippedDuplicates} 条重复项）"
+            _isBusy.value = true
+            try {
+                val result = timetableRepository.restoreFullBackupWithMode(jsonText, mode)
+                if (result == null) {
+                    emitMessage("JSON 备份格式无效，原有数据未作任何改动")
                 } else {
-                    ""
+                    _selectedWeekOverride.value = null
+                    _selectedDateMillis.value = DateTimeUtils.startOfDayMillis(System.currentTimeMillis())
+                    val skippedPart = if (result.skippedDuplicates > 0) {
+                        "（已自动跳过 ${result.skippedDuplicates} 条重复项）"
+                    } else {
+                        ""
+                    }
+                    emitMessage(
+                        "备份已恢复：导入 ${result.coursesImported} 门课程、${result.schedulesImported} 条日程$skippedPart",
+                    )
                 }
-                emitMessage(
-                    "备份已恢复：导入 ${result.coursesImported} 门课程、${result.schedulesImported} 条日程$skippedPart",
-                )
+            } finally {
+                _isBusy.value = false
             }
         }
     }

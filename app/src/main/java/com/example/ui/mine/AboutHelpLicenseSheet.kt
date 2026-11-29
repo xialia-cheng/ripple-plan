@@ -5,11 +5,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,7 +41,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,9 +68,11 @@ import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
 import com.example.ui.components.ComprehensiveTutorialSections
+import com.example.ui.components.FlowCircularProgressBar
 import com.example.ui.components.rememberAppHaptics
 import com.example.ui.theme.FlowTheme
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.update.ApkDownloadState
 import com.example.ui.update.AppUpdateUiState
 
 private const val AUTHOR_NAME = "xialia cheng"
@@ -396,7 +401,14 @@ fun AboutHelpLicenseSheet(
                                     Text(
                                         text = when {
                                             updateState.isChecking -> "正在双路竞速请求 GitHub Releases 公开版本信息..."
-                                            updateState.availableRelease != null -> "点击查看更新日志并前往浏览器下载"
+                                            updateState.downloadState is ApkDownloadState.Downloading -> {
+                                                val dl = updateState.downloadState
+                                                val pct = dl.progress?.let { "${(it * 100).toInt()}%" } ?: "下载中"
+                                                "正在后台下载安装包（$pct）· 点击查看进度"
+                                            }
+                                            updateState.downloadState is ApkDownloadState.ReadyToInstall ->
+                                                "新版本安装包已就绪，点击立即安装"
+                                            updateState.availableRelease != null -> "点击查看更新日志并应用内下载更新"
                                             !updateState.lastStatusHint.isNullOrBlank() -> updateState.lastStatusHint
                                             else -> "双路竞速读取 GitHub 公开 Releases 元数据"
                                         },
@@ -405,18 +417,31 @@ fun AboutHelpLicenseSheet(
                                     )
                                 }
                             }
-                            if (updateState.isChecking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "检查版本更新",
-                                    tint = colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                            val dlState = updateState.downloadState
+                            val showSpinner = updateState.isChecking || dlState is ApkDownloadState.Downloading
+                            AnimatedContent(
+                                targetState = showSpinner,
+                                transitionSpec = {
+                                    fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(140, easing = FastOutSlowInEasing))
+                                },
+                                label = "about_update_spinner",
+                            ) { loading ->
+                                if (loading) {
+                                    val determinate = (dlState as? ApkDownloadState.Downloading)?.progress
+                                    FlowCircularProgressBar(
+                                        progress = if (determinate != null) ({ determinate }) else null,
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "检查版本更新",
+                                        tint = colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }

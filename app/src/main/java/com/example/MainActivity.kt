@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,6 +82,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as ScheduleApp).container
         AppUpdateViewModel.Factory(
             preferencesRepository = container.preferencesRepository,
+            cacheDir = applicationContext.cacheDir,
         )
     }
 
@@ -163,6 +165,9 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             scheduleViewModel.onResumeRefresh()
+                            appUpdateViewModel.onHostResumed(context) { message ->
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
                             val currentSettings = timetableViewModel.uiState.value.settings
                             BackgroundKeepAliveHelper.applyExcludeFromRecents(
                                 this@MainActivity,

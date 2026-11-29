@@ -2,10 +2,13 @@ package com.example.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -49,6 +52,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -70,12 +74,12 @@ import com.example.ui.study.StudyScreen
 import com.example.ui.study.StudyViewModel
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import com.example.ui.theme.FlowMotion
 import com.example.ui.theme.FlowTheme
 import com.example.ui.timetable.TimetableScreen
 import com.example.ui.timetable.TimetableViewModel
 import com.example.ui.update.AppUpdateViewModel
 import com.example.ui.update.UpdateAvailableDialog
+import com.example.update.AppUpdateChecker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -107,6 +111,7 @@ fun AppRootScreen(
 
     val colorScheme = MaterialTheme.colorScheme
     val flowColors = FlowTheme.colors
+    val context = LocalContext.current
     val undoLabel = stringResource(R.string.action_undo)
     val testTitle = stringResource(R.string.test_schedule_title)
     val testNotes = stringResource(R.string.test_schedule_notes)
@@ -428,12 +433,34 @@ fun AppRootScreen(
     }
     val pendingRelease = updateState.availableRelease
     if (updateState.showUpdateDialog && pendingRelease != null) {
+        val openUnknownSources: () -> Unit = {
+            runCatching {
+                context.startActivity(AppUpdateChecker.buildUnknownSourcesSettingsIntent(context))
+            }.onFailure {
+                showMessage("无法直接跳转设置，请在系统设置中允许本应用安装未知来源应用")
+            }
+        }
+        val launchInstaller: () -> Unit = {
+            appUpdateViewModel.tryInstallOrRequestPermission(
+                context = context,
+                onOpenUnknownSources = openUnknownSources,
+                onShowMessage = showMessage,
+            )
+        }
         UpdateAvailableDialog(
             release = pendingRelease,
             selectedMirrorSource = updateState.selectedMirrorSource,
             onSelectMirrorSource = { appUpdateViewModel.setUpdateMirrorSource(it) },
             onDismiss = { appUpdateViewModel.dismissUpdateDialog() },
             onShowMessage = showMessage,
+            downloadState = updateState.downloadState,
+            onStartInAppUpdate = {
+                appUpdateViewModel.startInAppUpdate {
+                    launchInstaller()
+                }
+            },
+            onCancelDownload = { appUpdateViewModel.cancelDownload() },
+            onInstallApk = launchInstaller,
         )
     }
 
@@ -526,11 +553,24 @@ private fun TabContentHost(
     AnimatedContent(
         targetState = currentTab,
         transitionSpec = {
-            (fadeIn(animationSpec = tween(durationMillis = 210)) +
-                scaleIn(
-                    initialScale = 0.985f,
-                    animationSpec = FlowMotion.standardSpring(),
-                )) togetherWith fadeOut(animationSpec = tween(durationMillis = 140))
+            val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+            val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                durationMillis = 220,
+                easing = FastOutSlowInEasing,
+            )
+            val exitSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                durationMillis = 200,
+                easing = FastOutSlowInEasing,
+            )
+            (fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(animationSpec = enterSpec) { fullWidth ->
+                    direction * (fullWidth / 24)
+                }) togetherWith (
+                fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)) +
+                    slideOutHorizontally(animationSpec = exitSpec) { fullWidth ->
+                        -direction * (fullWidth / 32)
+                    }
+                ) using SizeTransform(clip = false)
         },
         label = "root_tab_transition",
     ) { tab ->

@@ -257,7 +257,7 @@ fun CourseOverviewDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         groupedByDay.forEach { (isoDay, dayCourses) ->
-                            item(key = "day_header_$isoDay") {
+                            item(key = "day_header_$isoDay", contentType = "day_header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -280,7 +280,11 @@ fun CourseOverviewDialog(
                                 }
                             }
 
-                            items(dayCourses, key = { it.id }) { course ->
+                            items(
+                                items = dayCourses,
+                                key = { it.id },
+                                contentType = { "course_overview_item" },
+                            ) { course ->
                                 val style = course.resolvedColorStyle()
                                 val dotColor = if (flowColors.isDark) style.darkAccent else style.lightAccent
                                 val isSelected = course.id in selectedIds

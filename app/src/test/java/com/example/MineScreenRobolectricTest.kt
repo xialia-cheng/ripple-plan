@@ -1,5 +1,10 @@
 package com.example
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -7,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.ScheduleViewModel
 import com.example.ui.mine.MineScreen
@@ -49,65 +55,75 @@ class MineScreenRobolectricTest {
             preferencesRepository = container.preferencesRepository,
         )
 
-        composeTestRule.setContent {
-            FlowScheduleTheme {
-                MineScreen(
-                    timetableViewModel = timetableVm,
-                    scheduleViewModel = scheduleVm,
-                    smartCaptureViewModel = smartVm,
-                    appUpdateViewModel = updateVm,
-                    onOpenPermissions = {},
-                    onOpenDndPolicySettings = {},
-                    onTriggerFluidCloudTest = {},
-                    onShowMessage = {},
-                )
-            }
+        val vmStore = ViewModelStore().apply {
+            put("schedule", scheduleVm)
+            put("timetable", timetableVm)
+            put("smart", smartVm)
+            put("update", updateVm)
         }
+        try {
+            composeTestRule.setContent {
+                FlowScheduleTheme {
+                    MineScreen(
+                        timetableViewModel = timetableVm,
+                        scheduleViewModel = scheduleVm,
+                        smartCaptureViewModel = smartVm,
+                        appUpdateViewModel = updateVm,
+                        onOpenPermissions = {},
+                        onOpenDndPolicySettings = {},
+                        onTriggerFluidCloudTest = {},
+                        onShowMessage = {},
+                    )
+                }
+            }
 
-        composeTestRule.waitForIdle()
+            composeTestRule.waitForIdle()
 
-        // Overview card displays single-line version + build and privacy badge
-        composeTestRule.onNodeWithTag("mine_app_version_badge").assertIsDisplayed()
-        composeTestRule.onNodeWithText("本地优先 · 零数据收集").assertIsDisplayed()
+            // Overview card displays single-line version + build and privacy badge
+            composeTestRule.onNodeWithTag("mine_app_version_badge").assertIsDisplayed()
+            composeTestRule.onNodeWithText("本地优先 · 零数据收集").assertIsDisplayed()
 
-        // Group 1 expanded by default
-        composeTestRule.onNodeWithTag("mine_group_notification_header").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("mine_permissions_button").assertExists()
+            // Group 1 expanded by default
+            composeTestRule.onNodeWithTag("mine_group_notification_header").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("mine_permissions_button").assertExists()
 
-        // Groups 2, 3, 4 collapsed by default
-        composeTestRule.onNodeWithTag("mine_switch_haptic_feedback").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("mine_export_json_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("mine_test_fluid_cloud_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("mine_about_help_entry").assertDoesNotExist()
+            // Groups 2, 3, 4 collapsed by default
+            composeTestRule.onNodeWithTag("mine_switch_haptic_feedback").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("mine_export_json_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("mine_test_fluid_cloud_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("mine_about_help_entry").assertDoesNotExist()
 
-        // Expand Group 2: Appearance & Interaction
-        composeTestRule.onNodeWithTag("mine_lazy_list")
-            .performScrollToKey("group_appearance_interaction")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_group_appearance_header").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_switch_haptic_feedback").assertExists()
+            // Expand Group 2: Appearance & Interaction
+            composeTestRule.onNodeWithTag("mine_lazy_list")
+                .performScrollToKey("group_appearance_interaction")
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_group_appearance_header").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_switch_haptic_feedback").assertExists()
 
-        // Expand Group 3: Smart Parsing & Data Backup
-        composeTestRule.onNodeWithTag("mine_lazy_list")
-            .performScrollToKey("group_ai_backup")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_group_ai_backup_header").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_export_json_button").assertExists()
+            // Expand Group 3: Smart Parsing & Data Backup
+            composeTestRule.onNodeWithTag("mine_lazy_list")
+                .performScrollToKey("group_ai_backup")
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_group_ai_backup_header").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_export_json_button").assertExists()
 
-        // Expand Group 4: Advanced Debugging & About
-        composeTestRule.onNodeWithTag("mine_lazy_list")
-            .performScrollToKey("group_advanced_about")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_group_advanced_header").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_test_fluid_cloud_button").assertExists()
-        composeTestRule.onNodeWithTag("mine_update_mirror_official_direct").assertExists()
-        composeTestRule.onNodeWithTag("mine_update_mirror_fast_mirror").assertExists()
-        composeTestRule.onNodeWithTag("mine_update_mirror_stable_mirror").assertExists()
-        composeTestRule.onNodeWithTag("mine_about_help_entry").assertExists()
-        composeTestRule.onNodeWithTag("mine_stop_fluid_cloud_button").assertDoesNotExist()
+            // Expand Group 4: Advanced Debugging & About
+            composeTestRule.onNodeWithTag("mine_lazy_list")
+                .performScrollToKey("group_advanced_about")
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_group_advanced_header").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_test_fluid_cloud_button").assertExists()
+            composeTestRule.onNodeWithTag("mine_update_mirror_official_direct").assertExists()
+            composeTestRule.onNodeWithTag("mine_update_mirror_fast_mirror").assertExists()
+            composeTestRule.onNodeWithTag("mine_update_mirror_stable_mirror").assertExists()
+            composeTestRule.onNodeWithTag("mine_about_help_entry").assertExists()
+            composeTestRule.onNodeWithTag("mine_stop_fluid_cloud_button").assertDoesNotExist()
+        } finally {
+            vmStore.clear()
+        }
     }
 
     @Test
@@ -150,12 +166,18 @@ class MineScreenRobolectricTest {
         var copiedText = ""
         composeTestRule.setContent {
             FlowScheduleTheme {
-                com.example.ui.components.TimetableImportQuickGuideCard(
-                    onCopyTemplate = { label, text ->
-                        copiedLabel = label
-                        copiedText = text
-                    },
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    com.example.ui.components.TimetableImportQuickGuideCard(
+                        onCopyTemplate = { label, text ->
+                            copiedLabel = label
+                            copiedText = text
+                        },
+                    )
+                }
             }
         }
 
@@ -214,6 +236,7 @@ class MineScreenRobolectricTest {
         val app = ApplicationProvider.getApplicationContext<ScheduleApp>()
         val container = app.container
         kotlinx.coroutines.runBlocking {
+            app.awaitInitialSync()
             container.scheduleRepository.createTestFluidCloudSchedule("高等数学", "@教A-301")
         }
 
@@ -235,47 +258,56 @@ class MineScreenRobolectricTest {
             preferencesRepository = container.preferencesRepository,
         )
 
-        var stopCalled = false
-        composeTestRule.setContent {
-            FlowScheduleTheme {
-                MineScreen(
-                    timetableViewModel = timetableVm,
-                    scheduleViewModel = scheduleVm,
-                    smartCaptureViewModel = smartVm,
-                    appUpdateViewModel = updateVm,
-                    onOpenPermissions = {},
-                    onOpenDndPolicySettings = {},
-                    onTriggerFluidCloudTest = {},
-                    onStopFluidCloudTest = { stopCalled = true },
-                    onShowMessage = {},
-                )
+        val vmStore = ViewModelStore().apply {
+            put("schedule", scheduleVm)
+            put("timetable", timetableVm)
+            put("smart", smartVm)
+            put("update", updateVm)
+        }
+        try {
+            var stopCalled = false
+            composeTestRule.setContent {
+                FlowScheduleTheme {
+                    MineScreen(
+                        timetableViewModel = timetableVm,
+                        scheduleViewModel = scheduleVm,
+                        smartCaptureViewModel = smartVm,
+                        appUpdateViewModel = updateVm,
+                        onOpenPermissions = {},
+                        onOpenDndPolicySettings = {},
+                        onTriggerFluidCloudTest = {},
+                        onStopFluidCloudTest = { stopCalled = true },
+                        onShowMessage = {},
+                    )
+                }
             }
-        }
 
-        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
-            scheduleVm.uiState.value.hasActiveTestSchedule
-        }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_lazy_list")
-            .performScrollToKey("group_advanced_about")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_group_advanced_header").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mine_lazy_list")
-            .performScrollToKey("mine_bottom_spacer")
-        composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 15_000L) {
+                scheduleVm.uiState.value.hasActiveTestSchedule
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_lazy_list")
+                .performScrollToKey("group_advanced_about")
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_group_advanced_header").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_lazy_list")
+                .performScrollToKey("mine_bottom_spacer")
+            composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("mine_stop_fluid_cloud_button")
-            .assertExists()
-            .performScrollTo()
-            .assertIsDisplayed()
-            .performClick()
-        composeTestRule.onNodeWithText("停止测试").assertIsDisplayed()
-        composeTestRule.waitForIdle()
-        org.junit.Assert.assertTrue(stopCalled)
-
-        kotlinx.coroutines.runBlocking {
-            container.scheduleRepository.stopTestFluidCloudSchedules()
+            composeTestRule.onNodeWithTag("mine_stop_fluid_cloud_button")
+                .assertExists()
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            composeTestRule.onNodeWithText("停止测试").assertIsDisplayed()
+            composeTestRule.waitForIdle()
+            org.junit.Assert.assertTrue(stopCalled)
+        } finally {
+            vmStore.clear()
+            kotlinx.coroutines.runBlocking {
+                container.scheduleRepository.stopTestFluidCloudSchedules()
+            }
         }
     }
 }

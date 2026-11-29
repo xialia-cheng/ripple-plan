@@ -34,8 +34,10 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -46,13 +48,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BackupRestoreMode
@@ -240,7 +244,7 @@ fun ExpandableSettingSection(
     val colorScheme = MaterialTheme.colorScheme
     val flowColors = FlowTheme.colors
     val haptics = rememberAppHaptics()
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "expandable_section_arrow_rotation",
@@ -318,7 +322,9 @@ fun ExpandableSettingSection(
                     tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(22.dp)
-                        .rotate(arrowRotation),
+                        .graphicsLayer {
+                            rotationZ = arrowRotationState.value
+                        },
                 )
             }
 
@@ -473,3 +479,138 @@ fun BackupRestoreConfirmDialog(
         },
     )
 }
+
+/**
+ * Returns a soft theme-adaptive track color harmonizing with Light, Dark, and Dynamic themes.
+ */
+@Composable
+fun flowProgressTrackColor(
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+): Color {
+    val isDark = FlowTheme.colors.isDark
+    return activeColor.copy(alpha = if (isDark) 0.22f else 0.16f)
+}
+
+/**
+ * Theme-adaptive native Material 3 linear progress bar with rounded stroke caps.
+ * Pass `progress = { fraction }` for draw-phase determinate updates without recomposition,
+ * or `progress = null` for indeterminate mode.
+ */
+@Composable
+fun FlowLinearProgressBar(
+    modifier: Modifier = Modifier,
+    progress: (() -> Float)? = null,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = flowProgressTrackColor(color),
+    strokeCap: StrokeCap = StrokeCap.Round,
+) {
+    if (progress != null) {
+        LinearProgressIndicator(
+            progress = { progress().coerceIn(0f, 1f) },
+            modifier = modifier,
+            color = color,
+            trackColor = trackColor,
+            strokeCap = strokeCap,
+            gapSize = 0.dp,
+            drawStopIndicator = {},
+        )
+    } else {
+        LinearProgressIndicator(
+            modifier = modifier,
+            color = color,
+            trackColor = trackColor,
+            strokeCap = strokeCap,
+            gapSize = 0.dp,
+        )
+    }
+}
+
+/**
+ * Theme-adaptive native Material 3 circular progress indicator with rounded stroke caps.
+ * Pass `progress = { fraction }` for draw-phase determinate arcs, or `null` for indeterminate spinner.
+ */
+@Composable
+fun FlowCircularProgressBar(
+    modifier: Modifier = Modifier,
+    progress: (() -> Float)? = null,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = flowProgressTrackColor(color),
+    strokeWidth: Dp = 3.dp,
+    strokeCap: StrokeCap = StrokeCap.Round,
+) {
+    if (progress != null) {
+        CircularProgressIndicator(
+            progress = { progress().coerceIn(0f, 1f) },
+            modifier = modifier,
+            color = color,
+            strokeWidth = strokeWidth,
+            trackColor = trackColor,
+            strokeCap = strokeCap,
+            gapSize = 0.dp,
+        )
+    } else {
+        CircularProgressIndicator(
+            modifier = modifier,
+            color = color,
+            strokeWidth = strokeWidth,
+            trackColor = trackColor,
+            strokeCap = strokeCap,
+        )
+    }
+}
+
+/**
+ * Animated loading feedback pill/banner that mounts the Material 3 spinner ONLY when [visible]
+ * is true so idle infinite animations never run in background/hidden containers.
+ */
+@Composable
+fun FlowLoadingBanner(
+    visible: Boolean,
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = expandVertically(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+        exit = shrinkVertically(
+            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        ) + fadeOut(animationSpec = tween(durationMillis = 140)),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = colorScheme.primaryContainer.copy(
+                alpha = if (FlowTheme.colors.isDark) 0.42f else 0.65f,
+            ),
+            border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.28f)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                FlowCircularProgressBar(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.2.dp,
+                    color = colorScheme.primary,
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+

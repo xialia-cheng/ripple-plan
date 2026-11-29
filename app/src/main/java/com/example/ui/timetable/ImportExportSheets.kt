@@ -64,11 +64,14 @@ import com.example.data.BackupRestoreMode
 import com.example.data.FullBackupPayload
 import com.example.data.TimetableImportExport
 import com.example.ui.components.BackupRestoreConfirmDialog
+import com.example.ui.components.FlowLoadingBanner
 import com.example.ui.components.TimetableImportQuickGuideCard
 import com.example.ui.components.rememberAppHaptics
 import com.example.ui.theme.FlowTheme
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class ImportMode(
     val label: String,
@@ -103,32 +106,45 @@ fun TimetableImportSheet(
     var replaceExisting by remember { mutableStateOf(false) }
     var createNewForCode by remember { mutableStateOf(true) }
     var pendingBackupPreview by remember { mutableStateOf<Pair<String, FullBackupPayload>?>(null) }
+    var isProcessingFile by remember { mutableStateOf(false) }
 
     // Zero-permission Storage Access Framework file pickers
     val openFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                it.readText()
-            }
-        }.onSuccess { content ->
-            if (!content.isNullOrBlank()) {
-                when (selectedMode) {
-                    ImportMode.JSON_BACKUP -> {
-                        val parsed = TimetableImportExport.parseFullBackupJson(content)
-                        if (parsed == null) {
-                            onNotify("JSON 备份格式无效，原有数据未作任何改动")
-                        } else {
-                            pendingBackupPreview = content to parsed
+        scope.launch {
+            isProcessingFile = true
+            try {
+                val readResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
                         }
                     }
-                    else -> textInput = content
                 }
+                readResult.onSuccess { content ->
+                    if (!content.isNullOrBlank()) {
+                        when (selectedMode) {
+                            ImportMode.JSON_BACKUP -> {
+                                val parsed = withContext(Dispatchers.Default) {
+                                    TimetableImportExport.parseFullBackupJson(content)
+                                }
+                                if (parsed == null) {
+                                    onNotify("JSON 备份格式无效，原有数据未作任何改动")
+                                } else {
+                                    pendingBackupPreview = content to parsed
+                                }
+                            }
+                            else -> textInput = content
+                        }
+                    }
+                }.onFailure {
+                    onNotify("读取文件失败，请确认文件编码为 UTF-8")
+                }
+            } finally {
+                isProcessingFile = false
             }
-        }.onFailure {
-            onNotify("读取文件失败，请确认文件编码为 UTF-8")
         }
     }
 
@@ -137,16 +153,24 @@ fun TimetableImportSheet(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching {
-                val json = onGenerateBackupJson()
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
-                    it.write(json)
+            isProcessingFile = true
+            try {
+                val exportResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = onGenerateBackupJson()
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                            it.write(json)
+                        }
+                    }
                 }
-            }.onSuccess {
-                onNotify("本地 JSON 备份已导出保存")
-                onDismiss()
-            }.onFailure {
-                onNotify("导出备份失败")
+                exportResult.onSuccess {
+                    onNotify("本地 JSON 备份已导出保存")
+                    onDismiss()
+                }.onFailure {
+                    onNotify("导出备份失败")
+                }
+            } finally {
+                isProcessingFile = false
             }
         }
     }
@@ -175,6 +199,12 @@ fun TimetableImportSheet(
                 text = "纯本地解析，所有数据仅保存在本机，无需账号登录",
                 style = MaterialTheme.typography.bodySmall,
                 color = colorScheme.onSurfaceVariant,
+            )
+
+            FlowLoadingBanner(
+                visible = isProcessingFile,
+                message = "正在读取并解析文件，请稍候...",
+                modifier = Modifier.padding(top = 10.dp),
             )
 
             Spacer(modifier = Modifier.height(12.dp))

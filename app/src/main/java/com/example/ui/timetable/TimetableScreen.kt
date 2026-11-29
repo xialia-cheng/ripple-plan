@@ -3,6 +3,7 @@ package com.example.ui.timetable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +17,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import com.example.ui.theme.FlowMotion
 import androidx.compose.foundation.BorderStroke
@@ -69,6 +72,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -76,20 +80,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -103,6 +109,8 @@ import com.example.data.SectionTimeEntity
 import com.example.notification.LiveActivityItem
 import com.example.notification.LiveUpdatePermissionStatus
 import com.example.ui.components.CourseLongPressSheet
+import com.example.ui.components.FlowLinearProgressBar
+import com.example.ui.components.FlowLoadingBanner
 import com.example.ui.components.FluidCloudCapsuleBanner
 import com.example.ui.components.SmartCaptureFab
 import com.example.ui.components.rememberAppHaptics
@@ -110,6 +118,7 @@ import com.example.ui.components.rememberScrollAwareFabState
 import com.example.ui.theme.FlowTheme
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import java.util.Calendar
 
@@ -346,10 +355,11 @@ fun TimetableScreen(
         )
 
         // 2.5 Active ColorOS 17 Fluid Cloud / Android 16 Live Activity real-time capsule strip
-        val isFluidCloudVisible = activeLiveActivity != null && activeLiveActivity.isLiveEligible(liveNowMillis)
+        val eligibleFluidCloudItem = activeLiveActivity?.takeIf { it.isLiveEligible(liveNowMillis) }
+        val isFluidCloudVisible = eligibleFluidCloudItem != null
         var retainedFluidCloudItem by remember { mutableStateOf<LiveActivityItem?>(null) }
-        if (isFluidCloudVisible && activeLiveActivity != null) {
-            retainedFluidCloudItem = activeLiveActivity
+        if (eligibleFluidCloudItem != null && retainedFluidCloudItem != eligibleFluidCloudItem) {
+            retainedFluidCloudItem = eligibleFluidCloudItem
         }
         AnimatedVisibility(
             visible = isFluidCloudVisible && retainedFluidCloudItem != null,
@@ -394,16 +404,17 @@ fun TimetableScreen(
             )
         }
 
+        FlowLoadingBanner(
+            visible = state.isInitializing || state.isBusy,
+            message = if (state.isBusy) "正在导入与同步课表数据..." else "正在加载课表数据...",
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+
         // 4. Main Content Area: Week Grid View OR Swipeable Day Timeline View
-        val scrollState = rememberScrollState()
         val fabScrollState = rememberScrollAwareFabState()
+        val syncedWeekScrollPx = remember { intArrayOf(0) }
         LaunchedEffect(state.viewMode, state.displayedWeek, state.selectedDateMillis) {
             fabScrollState.expand()
-        }
-        LaunchedEffect(scrollState.value, state.viewMode) {
-            if (state.viewMode == TimetableViewMode.WEEK && scrollState.value <= 12) {
-                fabScrollState.expand()
-            }
         }
         val sectionCount = state.sectionTimes.size.coerceIn(
             BellScheduleGenerator.MIN_SECTION_COUNT,
@@ -446,7 +457,16 @@ fun TimetableScreen(
             AnimatedContent(
                 targetState = state.viewMode,
                 transitionSpec = {
-                    fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(150))
+                    val direction = if (targetState == TimetableViewMode.DAY) 1 else -1
+                    val slideSpec = tween<IntOffset>(
+                        durationMillis = 220,
+                        easing = FastOutSlowInEasing,
+                    )
+                    (fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(animationSpec = slideSpec) { width -> direction * (width / 24) }) togetherWith
+                        (fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)) +
+                            slideOutHorizontally(animationSpec = slideSpec) { width -> -direction * (width / 32) }) using
+                        SizeTransform(clip = false)
                 },
                 label = "timetable_view_mode_transition",
             ) { mode ->
@@ -480,15 +500,26 @@ fun TimetableScreen(
 
                         HorizontalPager(
                             state = weekPagerState,
+                            key = { pageIndex -> pageIndex },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("timetable_week_pager"),
                         ) { pageIndex ->
                             val pageWeek = pageIndex + 1
+                            val pageScrollState = rememberScrollState(initial = syncedWeekScrollPx[0])
+                            LaunchedEffect(pageScrollState, pageIndex) {
+                                snapshotFlow { pageScrollState.value }
+                                    .collect { pos ->
+                                        syncedWeekScrollPx[0] = pos
+                                        if (pageIndex == weekPagerState.currentPage && pos <= 12) {
+                                            fabScrollState.expand()
+                                        }
+                                    }
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .verticalScroll(scrollState)
+                                    .verticalScroll(pageScrollState)
                                     .padding(bottom = 84.dp),
                             ) {
                                 Row(
@@ -622,27 +653,37 @@ fun TimetableScreen(
                                         }
 
                                         // Deduplicate overlapping courses in the same (day, section) slot so cards never stack/overlap text
-                                        val visibleIsoSet = visibleIsoDays.toSet()
-                                        val candidateCourses = state.courses
-                                            .filter { it.dayOfWeek in visibleIsoSet && it.startSection <= sectionCount }
-                                            .filter { course ->
-                                                val inWeek = course.isInWeek(pageWeek)
-                                                inWeek || (state.settings.showNonCurrentWeekCourses && !compactMode)
-                                            }
-                                            .sortedWith(
-                                                compareByDescending<CourseEntity> { it.isInWeek(pageWeek) }
-                                                    .thenBy { if (it.endWeek >= pageWeek) 0 else 1 }
-                                                    .thenBy { kotlin.math.abs(it.startWeek - pageWeek) }
-                                            )
-                                        val visibleCourses = mutableListOf<CourseEntity>()
-                                        candidateCourses.forEach { candidate ->
-                                            val overlapsExisting = visibleCourses.any { existing ->
-                                                existing.dayOfWeek == candidate.dayOfWeek &&
-                                                    existing.startSection <= candidate.endSection &&
-                                                    candidate.startSection <= existing.endSection
-                                            }
-                                            if (!overlapsExisting) {
-                                                visibleCourses.add(candidate)
+                                        val visibleCourses = remember(
+                                            state.courses,
+                                            visibleIsoDays,
+                                            pageWeek,
+                                            sectionCount,
+                                            compactMode,
+                                            state.settings.showNonCurrentWeekCourses,
+                                        ) {
+                                            val visibleIsoSet = visibleIsoDays.toSet()
+                                            val candidateCourses = state.courses
+                                                .filter { it.dayOfWeek in visibleIsoSet && it.startSection <= sectionCount }
+                                                .filter { course ->
+                                                    val inWeek = course.isInWeek(pageWeek)
+                                                    inWeek || (state.settings.showNonCurrentWeekCourses && !compactMode)
+                                                }
+                                                .sortedWith(
+                                                    compareByDescending<CourseEntity> { it.isInWeek(pageWeek) }
+                                                        .thenBy { if (it.endWeek >= pageWeek) 0 else 1 }
+                                                        .thenBy { kotlin.math.abs(it.startWeek - pageWeek) }
+                                                )
+                                            buildList<CourseEntity> {
+                                                candidateCourses.forEach { candidate ->
+                                                    val overlapsExisting = any { existing ->
+                                                        existing.dayOfWeek == candidate.dayOfWeek &&
+                                                            existing.startSection <= candidate.endSection &&
+                                                            candidate.startSection <= existing.endSection
+                                                    }
+                                                    if (!overlapsExisting) {
+                                                        add(candidate)
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -1330,7 +1371,7 @@ private fun WeekdayDateStrip(
     val colorScheme = MaterialTheme.colorScheme
     val flowColors = FlowTheme.colors
     val haptics = rememberAppHaptics()
-    val animatedFraction by animateFloatAsState(
+    val animatedFractionState = animateFloatAsState(
         targetValue = todayProgress.fraction,
         animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
         label = "today_course_progress_header",
@@ -1379,31 +1420,20 @@ private fun WeekdayDateStrip(
                     softWrap = false,
                 )
                 Spacer(modifier = Modifier.height(3.dp))
-                Box(
+                FlowLinearProgressBar(
+                    progress = {
+                        if (todayProgress.hasCourses && animatedFractionState.value > 0f) {
+                            animatedFractionState.value.coerceIn(0.06f, 1f)
+                        } else {
+                            0f
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.5.dp)
-                        .clip(CircleShape)
-                        .background(colorScheme.surfaceContainerHighest),
-                ) {
-                    if (todayProgress.hasCourses && animatedFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(animatedFraction.coerceIn(0.06f, 1f))
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = if (todayProgress.percent >= 100) {
-                                            listOf(flowColors.completedAccent, flowColors.completedAccent)
-                                        } else {
-                                            listOf(colorScheme.primary, flowColors.liveAccent)
-                                        },
-                                    ),
-                                ),
-                        )
-                    }
-                }
+                        .height(4.5.dp),
+                    color = if (todayProgress.percent >= 100) flowColors.completedAccent else colorScheme.primary,
+                    trackColor = colorScheme.surfaceContainerHighest,
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = todayProgress.compactRatioLabel(),
@@ -1630,7 +1660,7 @@ private fun SectionTimeAxisColumn(
 
     // Subtle breathing animation — only runs when a section is currently in progress
     val hasOngoingSection = sectionElapsedMap.values.any { it > 0f && it < 1f }
-    val breathingPulse = if (hasOngoingSection) {
+    val breathingPulseState: State<Float>? = if (hasOngoingSection) {
         val infiniteTransition = rememberInfiniteTransition(label = "active_section_breath")
         infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -1640,9 +1670,9 @@ private fun SectionTimeAxisColumn(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "active_section_breath_pulse",
-        ).value
+        )
     } else {
-        0f
+        null
     }
 
     val railBgColor = if (flowColors.isDark) {
@@ -1665,7 +1695,7 @@ private fun SectionTimeAxisColumn(
                 val rawElapsed = sectionElapsedMap[section] ?: 0f
                 val isCurrentSection = rawElapsed > 0f && rawElapsed < 1f
                 val isFullyPassed = rawElapsed >= 1f
-                val animatedProgress by animateFloatAsState(
+                val animatedProgressState = animateFloatAsState(
                     targetValue = rawElapsed,
                     animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
                     label = "section_progress_$section",
@@ -1702,35 +1732,37 @@ private fun SectionTimeAxisColumn(
                         .background(upcomingBg)
                         .testTag("timetable_section_axis_$section"),
                 ) {
-                    if (animatedProgress > 0f) {
+                    if (isCurrentSection || isFullyPassed) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val progressY = (size.height * animatedProgress.coerceIn(0f, 1f))
-                            if (isCurrentSection) {
-                                // Smooth vertical fade at the current-time boundary so there is no harsh cut
-                                val fadeStart = (progressY - 14.dp.toPx()).coerceAtLeast(0f)
-                                val fadeEnd = (progressY + 10.dp.toPx()).coerceAtMost(size.height)
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0f to passedBg,
-                                            (fadeStart / size.height).coerceIn(0f, 1f) to passedBg,
-                                            (fadeEnd / size.height).coerceIn(0f, 1f) to Color.Transparent,
-                                            1f to Color.Transparent,
+                            val progress = animatedProgressState.value.coerceIn(0f, 1f)
+                            if (progress > 0f) {
+                                val progressY = (size.height * progress)
+                                if (isCurrentSection) {
+                                    // Smooth vertical fade at the current-time boundary so there is no harsh cut
+                                    val fadeStart = (progressY - 14.dp.toPx()).coerceAtLeast(0f)
+                                    val fadeEnd = (progressY + 10.dp.toPx()).coerceAtMost(size.height)
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0f to passedBg,
+                                                (fadeStart / size.height).coerceIn(0f, 1f) to passedBg,
+                                                (fadeEnd / size.height).coerceIn(0f, 1f) to Color.Transparent,
+                                                1f to Color.Transparent,
+                                            ),
+                                            startY = 0f,
+                                            endY = size.height,
                                         ),
-                                        startY = 0f,
-                                        endY = size.height,
-                                    ),
-                                    topLeft = Offset.Zero,
-                                    size = size,
-                                )
-                            } else {
-                                drawRect(
-                                    color = passedBg,
-                                    topLeft = Offset.Zero,
-                                    size = Size(size.width, progressY),
-                                )
+                                        topLeft = Offset.Zero,
+                                        size = size,
+                                    )
+                                } else {
+                                    drawRect(
+                                        color = passedBg,
+                                        topLeft = Offset.Zero,
+                                        size = Size(size.width, progressY),
+                                    )
+                                }
                             }
-
                         }
                     }
 
@@ -1765,10 +1797,11 @@ private fun SectionTimeAxisColumn(
                                 Box(
                                     modifier = Modifier
                                         .size(4.dp)
+                                        .graphicsLayer {
+                                            alpha = 0.45f + (breathingPulseState?.value ?: 0f) * 0.55f
+                                        }
                                         .clip(CircleShape)
-                                        .background(
-                                            colorScheme.primary.copy(alpha = 0.45f + breathingPulse * 0.55f),
-                                        ),
+                                        .background(colorScheme.primary),
                                 )
                             }
                         }
@@ -2061,31 +2094,16 @@ private fun TodayProgressDetailDialog(
                         )
                     }
 
-                    Box(
+                    FlowLinearProgressBar(
+                        progress = {
+                            if (progress.fraction > 0f) progress.fraction.coerceIn(0.04f, 1f) else 0f
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(CircleShape)
-                            .background(colorScheme.surfaceContainerHighest),
-                    ) {
-                        if (progress.fraction > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progress.fraction.coerceIn(0.04f, 1f))
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            colors = if (progress.percent >= 100) {
-                                                listOf(flowColors.completedAccent, flowColors.completedAccent)
-                                            } else {
-                                                listOf(colorScheme.primary, flowColors.liveAccent)
-                                            },
-                                        ),
-                                    ),
-                            )
-                        }
-                    }
+                            .height(10.dp),
+                        color = if (progress.percent >= 100) flowColors.completedAccent else colorScheme.primary,
+                        trackColor = colorScheme.surfaceContainerHighest,
+                    )
 
                     val upcomingCount = (progress.courseCount - progress.completedCourseCount - progress.ongoingCourseCount)
                         .coerceAtLeast(0)
@@ -2166,7 +2184,9 @@ private fun CourseGridCard(
 
     Surface(
         modifier = modifier
-            .alpha(if (isCurrentWeek) 1f else if (flowColors.isDark) 0.72f else 0.62f)
+            .graphicsLayer {
+                alpha = if (isCurrentWeek) 1f else if (flowColors.isDark) 0.72f else 0.62f
+            }
             .clip(shape)
             .combinedClickable(
                 onClick = onClick,

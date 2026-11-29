@@ -3,6 +3,7 @@ package com.example.data
 import android.app.NotificationManager
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -10,10 +11,14 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.example.smart.LocalKeystoreCipher
 import com.example.smart.OpenAiCompatibleClient
 import com.example.smart.SecureStorageException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -144,9 +149,42 @@ data class AppSettings(
     val customAiConfig: CustomAiConfig = CustomAiConfig(),
 )
 
-private val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "flow_schedule_prefs",
-)
+private object AppPreferencesDataStoreRegistry {
+    @Volatile
+    private var cachedAppRef: java.lang.ref.WeakReference<Context>? = null
+
+    @Volatile
+    private var cachedStore: DataStore<Preferences>? = null
+
+    private var cachedScope: CoroutineScope? = null
+
+    fun get(context: Context): DataStore<Preferences> {
+        val appContext = context.applicationContext ?: context
+        val existing = cachedStore
+        if (existing != null && cachedAppRef?.get() === appContext) {
+            return existing
+        }
+        return synchronized(this) {
+            val locked = cachedStore
+            if (locked != null && cachedAppRef?.get() === appContext) {
+                return@synchronized locked
+            }
+            cachedScope?.cancel()
+            val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            val store = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { appContext.preferencesDataStoreFile("flow_schedule_prefs") },
+            )
+            cachedScope = scope
+            cachedStore = store
+            cachedAppRef = java.lang.ref.WeakReference(appContext)
+            store
+        }
+    }
+}
+
+private val Context.userPreferencesDataStore: DataStore<Preferences>
+    get() = AppPreferencesDataStoreRegistry.get(this)
 
 class UserPreferencesRepository(private val context: Context) {
     private object Keys {
