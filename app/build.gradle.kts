@@ -16,8 +16,8 @@ android {
     applicationId = "com.xialia.rippleplan"
     minSdk = 24
     targetSdk = 36
-    versionCode = 32
-    versionName = "2.2.10"
+    versionCode = 33
+    versionName = "2.2.11"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,7 +64,15 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        it.forkEvery = 1
+        it.maxHeapSize = "1024m"
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

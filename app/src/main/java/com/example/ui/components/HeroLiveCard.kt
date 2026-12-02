@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -225,17 +227,12 @@ private fun HeroActiveCard(
         animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
         label = "hero_accent_color",
     )
-    val secondaryGradientColor by animateColorAsState(
-        targetValue = if (isInProgress) flowColors.secondaryAccent else targetAccentColor.copy(alpha = 0.72f),
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-        label = "hero_secondary_gradient_color",
-    )
-    val borderAlpha by animateFloatAsState(
+    val borderAlphaState = animateFloatAsState(
         targetValue = if (isLiveActive) 0.55f else 0.28f,
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "hero_border_alpha",
     )
-    val glowAlpha by animateFloatAsState(
+    val glowAlphaState = animateFloatAsState(
         targetValue = if (isLiveActive) 0.14f else 0.06f,
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "hero_glow_alpha",
@@ -244,23 +241,32 @@ private fun HeroActiveCard(
     val targetMillis = if (isInProgress) schedule.endTimeMillis else schedule.startTimeMillis
     val remainingMillis = (targetMillis - nowMillis).coerceAtLeast(0L)
     val countdownDigital = DateTimeUtils.formatCountdownDigital(remainingMillis)
-    val progressTarget = schedule.uiProgressFraction(nowMillis)
-    val animatedProgress by animateFloatAsState(
+    val hasSegmentedLead = isLiveActive && schedule.reminderMinutesBefore > 0
+    val progressTarget = if (hasSegmentedLead) {
+        (schedule.liveProgressPermille(nowMillis) / 1000f).coerceIn(0f, 1f)
+    } else {
+        schedule.uiProgressFraction(nowMillis)
+    }
+    val animatedProgressState = animateFloatAsState(
         targetValue = progressTarget,
         animationSpec = FlowMotion.standardSpring(),
         label = "hero_progress",
     )
 
-    val pulseTransition = rememberInfiniteTransition(label = "fluid_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse_alpha",
-    )
+    val pulseAlphaState: State<Float>? = if (isLiveActive) {
+        val pulseTransition = rememberInfiniteTransition(label = "fluid_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulse_alpha",
+        )
+    } else {
+        null
+    }
 
     val statusPillText = when {
         schedule.isTestSchedule && isInProgress -> "实况通知测试 · 进行中"
@@ -298,7 +304,7 @@ private fun HeroActiveCard(
             width = 1.dp,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    accentColor.copy(alpha = borderAlpha),
+                    accentColor.copy(alpha = borderAlphaState.value),
                     colorScheme.outlineVariant,
                 ),
             ),
@@ -311,7 +317,7 @@ private fun HeroActiveCard(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = glowAlpha),
+                                accentColor.copy(alpha = glowAlphaState.value),
                                 Color.Transparent,
                             ),
                             center = Offset(size.width * 0.85f, size.height * 0.15f),
@@ -342,10 +348,11 @@ private fun HeroActiveCard(
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
+                                .graphicsLayer {
+                                    alpha = pulseAlphaState?.value ?: 1f
+                                }
                                 .clip(CircleShape)
-                                .background(
-                                    if (isLiveActive) accentColor.copy(alpha = pulseAlpha) else accentColor,
-                                ),
+                                .background(accentColor),
                         )
                         AnimatedContent(
                             targetState = statusPillText,
@@ -489,30 +496,18 @@ private fun HeroActiveCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
+                FlowSegmentedLiveProgressBar(
+                    progress = { animatedProgressState.value.coerceIn(0.03f, 1f) },
                     modifier = Modifier
                         .weight(1f)
-                        .height(8.dp)
-                        .clip(CircleShape)
-                        .background(colorScheme.surfaceContainerHigh),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(animatedProgress.coerceIn(0.03f, 1f))
-                            .height(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        secondaryGradientColor,
-                                        accentColor,
-                                    ),
-                                ),
-                            ),
-                    )
-                }
+                        .height(8.dp),
+                    hasLeadPrepSegment = hasSegmentedLead,
+                    prepColor = flowColors.upcomingAccent,
+                    activeColor = if (isInProgress) accentColor else flowColors.liveAccent,
+                    dividerColor = colorScheme.surface,
+                )
                 Text(
-                    text = "${(animatedProgress * 100).toInt()}%",
+                    text = "${(progressTarget * 100).toInt()}%",
                     fontFamily = MonoFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 12.sp,

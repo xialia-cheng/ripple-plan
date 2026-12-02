@@ -54,7 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +84,7 @@ internal fun NotificationAndGuardSectionContent(
     onDndLevelChange: (DndLevel) -> Unit,
     onFluidCloudDisplayOptionsChange: (Boolean, Boolean, Boolean) -> Unit,
     onFluidCloudLockscreenDetailsChange: (Boolean) -> Unit,
+    onFluidCloudShortCapsuleTextChange: (Boolean) -> Unit,
     onBackgroundGuardEnabledChange: (Boolean) -> Unit,
     onExcludeFromRecentsChange: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -286,6 +287,7 @@ internal fun NotificationAndGuardSectionContent(
             if (settings.fluidCloudShowLocation) add("地点")
             if (settings.fluidCloudShowTeacher) add("教师")
             if (settings.fluidCloudShowNotes) add("备注")
+            if (settings.fluidCloudShortCapsuleText) add("胶囊简称")
         }.ifEmpty { listOf("仅事件名称") }.joinToString(" · ")
 
         InlineSubDisclosureCard(
@@ -295,6 +297,13 @@ internal fun NotificationAndGuardSectionContent(
             onToggle = { displayDetailsExpanded = !displayDetailsExpanded },
             testTag = "mine_fc_fields_toggle",
         ) {
+            SwitchSettingRow(
+                title = "状态栏胶囊展示课程简称",
+                subtitle = "默认关闭使用原生秒表；开启后展示课程简称与分钟倒计时（建议配合后台守护每分钟刷新）",
+                checked = settings.fluidCloudShortCapsuleText,
+                onCheckedChange = onFluidCloudShortCapsuleTextChange,
+                switchTestTag = "mine_switch_fc_short_capsule",
+            )
             SwitchSettingRow(
                 title = "展示地点 / 教室",
                 subtitle = "在实况通知标题与展开卡片中显示 @教室 或地点",
@@ -679,7 +688,7 @@ private fun InlineSubDisclosureCard(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val haptics = rememberAppHaptics()
-    val rotation by animateFloatAsState(
+    val rotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "inline_sub_disclosure_arrow",
@@ -728,7 +737,9 @@ private fun InlineSubDisclosureCard(
                     tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(20.dp)
-                        .rotate(rotation),
+                        .graphicsLayer {
+                            rotationZ = rotationState.value
+                        },
                 )
             }
 

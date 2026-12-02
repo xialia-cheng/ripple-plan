@@ -3,6 +3,7 @@ package com.example.data
 import android.app.NotificationManager
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -10,10 +11,14 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.example.smart.LocalKeystoreCipher
 import com.example.smart.OpenAiCompatibleClient
 import com.example.smart.SecureStorageException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -127,6 +132,7 @@ data class AppSettings(
     val fluidCloudShowTeacher: Boolean = true,
     val fluidCloudShowNotes: Boolean = false,
     val fluidCloudLockscreenDetails: Boolean = false,
+    val fluidCloudShortCapsuleText: Boolean = false,
     val morningExerciseCheckedDate: String = "",
     val totalFocusMinutes: Int = 0,
     val focusDurationMinutes: Int = 25,
@@ -144,9 +150,42 @@ data class AppSettings(
     val customAiConfig: CustomAiConfig = CustomAiConfig(),
 )
 
-private val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "flow_schedule_prefs",
-)
+private object AppPreferencesDataStoreRegistry {
+    @Volatile
+    private var cachedAppRef: java.lang.ref.WeakReference<Context>? = null
+
+    @Volatile
+    private var cachedStore: DataStore<Preferences>? = null
+
+    private var cachedScope: CoroutineScope? = null
+
+    fun get(context: Context): DataStore<Preferences> {
+        val appContext = context.applicationContext ?: context
+        val existing = cachedStore
+        if (existing != null && cachedAppRef?.get() === appContext) {
+            return existing
+        }
+        return synchronized(this) {
+            val locked = cachedStore
+            if (locked != null && cachedAppRef?.get() === appContext) {
+                return@synchronized locked
+            }
+            cachedScope?.cancel()
+            val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            val store = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { appContext.preferencesDataStoreFile("flow_schedule_prefs") },
+            )
+            cachedScope = scope
+            cachedStore = store
+            cachedAppRef = java.lang.ref.WeakReference(appContext)
+            store
+        }
+    }
+}
+
+private val Context.userPreferencesDataStore: DataStore<Preferences>
+    get() = AppPreferencesDataStoreRegistry.get(this)
 
 class UserPreferencesRepository(private val context: Context) {
     private object Keys {
@@ -175,6 +214,7 @@ class UserPreferencesRepository(private val context: Context) {
         val FLUID_CLOUD_SHOW_TEACHER = booleanPreferencesKey("fluid_cloud_show_teacher")
         val FLUID_CLOUD_SHOW_NOTES = booleanPreferencesKey("fluid_cloud_show_notes")
         val FLUID_CLOUD_LOCKSCREEN_DETAILS = booleanPreferencesKey("fluid_cloud_lockscreen_details")
+        val FLUID_CLOUD_SHORT_CAPSULE_TEXT = booleanPreferencesKey("fluid_cloud_short_capsule_text")
         val MORNING_EXERCISE_CHECKED_DATE = stringPreferencesKey("morning_exercise_checked_date")
         val TOTAL_FOCUS_MINUTES = intPreferencesKey("total_focus_minutes")
         val FOCUS_DURATION_MINUTES = intPreferencesKey("focus_duration_minutes")
@@ -249,6 +289,7 @@ class UserPreferencesRepository(private val context: Context) {
             fluidCloudShowTeacher = prefs[Keys.FLUID_CLOUD_SHOW_TEACHER] ?: true,
             fluidCloudShowNotes = prefs[Keys.FLUID_CLOUD_SHOW_NOTES] ?: false,
             fluidCloudLockscreenDetails = prefs[Keys.FLUID_CLOUD_LOCKSCREEN_DETAILS] ?: false,
+            fluidCloudShortCapsuleText = prefs[Keys.FLUID_CLOUD_SHORT_CAPSULE_TEXT] ?: false,
             morningExerciseCheckedDate = prefs[Keys.MORNING_EXERCISE_CHECKED_DATE] ?: "",
             totalFocusMinutes = prefs[Keys.TOTAL_FOCUS_MINUTES] ?: 0,
             focusDurationMinutes = (prefs[Keys.FOCUS_DURATION_MINUTES] ?: 25).coerceIn(1, 180),
@@ -377,6 +418,14 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setFluidCloudLockscreenDetails(enabled: Boolean) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[Keys.FLUID_CLOUD_LOCKSCREEN_DETAILS] = enabled
+        }
+    }
+
+    suspend fun setFluidCloudShortCapsuleText(enabled: Boolean) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            context.userPreferencesDataStore.edit { prefs ->
+                prefs[Keys.FLUID_CLOUD_SHORT_CAPSULE_TEXT] = enabled
+            }
         }
     }
 

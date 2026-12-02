@@ -23,6 +23,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
                 triggerAtMillis = item.reminderTriggerMillis,
                 baseRequestKey = baseKey,
                 phase = PHASE_REMINDER,
+                nowMillis = nowMillis,
             )
         }
 
@@ -31,6 +32,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
                 triggerAtMillis = item.startTimeMillis,
                 baseRequestKey = baseKey,
                 phase = PHASE_START,
+                nowMillis = nowMillis,
             )
         }
 
@@ -46,6 +48,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
                     triggerAtMillis = checkpointTime,
                     baseRequestKey = baseKey,
                     phase = phase,
+                    nowMillis = nowMillis,
                 )
             }
         }
@@ -55,6 +58,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
                 triggerAtMillis = item.endTimeMillis,
                 baseRequestKey = baseKey,
                 phase = PHASE_END,
+                nowMillis = nowMillis,
             )
         }
     }
@@ -76,6 +80,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
             triggerAtMillis = cal.timeInMillis,
             baseRequestKey = SYSTEM_DAILY_ROLLOVER_REQUEST_KEY,
             phase = PHASE_DAILY_ROLLOVER,
+            nowMillis = nowMillis,
         )
     }
 
@@ -169,21 +174,25 @@ class ScheduleAlarmScheduler(private val context: Context) {
         }
     }
 
-    private fun setAlarm(triggerAtMillis: Long, baseRequestKey: Int, phase: Int) {
+    private fun setAlarm(
+        triggerAtMillis: Long,
+        baseRequestKey: Int,
+        phase: Int,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
         val pendingIntent = createPendingIntent(baseRequestKey, phase, triggerAtMillis)
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
         } else {
             true
         }
-        val isCriticalTransition = phase == PHASE_REMINDER ||
-            phase == PHASE_START ||
-            phase == PHASE_END
+        // Only elevate PHASE_START alarms inside the next 2 hours to setAlarmClock so the
+        // system status bar does not show a constant alarm clock badge all day.
+        val isImminentStart = phase == PHASE_START &&
+            (triggerAtMillis - nowMillis) in 1L..IMMINENT_ALARM_CLOCK_WINDOW_MS
 
         runCatching {
-            if (canExact && isCriticalTransition) {
-                // setAlarmClock is exempt from ColorOS Doze/background throttling and fires
-                // to the exact second so 00:00 phase transitions never stall.
+            if (canExact && isImminentStart) {
                 val showIntent = PendingIntent.getActivity(
                     context,
                     0,
@@ -262,7 +271,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
             subtitle = subtitle,
             triggerAtMillis = triggerAtMillis,
         )
-        scheduleExactOrFallbackAlarm(triggerAtMillis, pi, useAlarmClock = true)
+        scheduleExactOrFallbackAlarm(triggerAtMillis, pi, useAlarmClock = safeDelay <= 120)
         return triggerAtMillis
     }
 
@@ -397,6 +406,7 @@ class ScheduleAlarmScheduler(private val context: Context) {
         private const val SYSTEM_DAILY_ROLLOVER_REQUEST_KEY = 150_000_000
         private const val GUARD_RESURRECT_REQUEST_CODE = 150_010_000
         private const val PREFS_RE_REMINDERS = "flow_re_reminders"
+        private const val IMMINENT_ALARM_CLOCK_WINDOW_MS = 2 * 3_600_000L
 
         fun reReminderPrefKey(isCourse: Boolean, itemId: Long): String =
             if (isCourse) "course_$itemId" else "schedule_$itemId"

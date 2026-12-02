@@ -14,7 +14,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,9 +79,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.StudyTaskEntity
+import com.example.ui.components.FlowCircularProgressBar
+import com.example.ui.components.FlowLoadingBanner
 import com.example.ui.components.rememberAppHaptics
 import com.example.ui.theme.FlowMotion
 import com.example.ui.theme.FlowTheme
@@ -188,7 +186,14 @@ fun StudyScreen(
                 }
             }
 
-            item(key = "pomodoro_card") {
+            item(key = "study_loading_banner", contentType = "loading_banner") {
+                FlowLoadingBanner(
+                    visible = state.isInitializing,
+                    message = "正在加载专注配置与学习任务...",
+                )
+            }
+
+            item(key = "pomodoro_card", contentType = "pomodoro_card") {
                 PomodoroFocusCard(
                     state = state,
                     onSelectSubject = { viewModel.selectFocusSubject(it) },
@@ -203,7 +208,7 @@ fun StudyScreen(
                 )
             }
 
-            item(key = "tasks_header") {
+            item(key = "tasks_header", contentType = "tasks_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -258,8 +263,8 @@ fun StudyScreen(
                 }
             }
 
-            if (state.tasks.isEmpty()) {
-                item(key = "empty_study_tasks") {
+            if (state.tasks.isEmpty() && !state.isInitializing) {
+                item(key = "empty_study_tasks", contentType = "empty_tasks") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.large,
@@ -286,10 +291,11 @@ fun StudyScreen(
                         }
                     }
                 }
-            } else {
+            } else if (state.tasks.isNotEmpty()) {
                 items(
                     items = state.tasks,
                     key = { it.id },
+                    contentType = { "study_task_card" },
                 ) { task ->
                     StudyTaskRowCard(
                         task = task,
@@ -303,7 +309,7 @@ fun StudyScreen(
                 }
             }
 
-            item(key = "bottom_spacer") {
+            item(key = "bottom_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
@@ -364,7 +370,7 @@ private fun PomodoroFocusCard(
     val haptics = rememberAppHaptics()
     val cardShape = MaterialTheme.shapes.large
 
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = state.timerProgress,
         animationSpec = FlowMotion.standardSpring(),
         label = "study_timer_progress",
@@ -496,7 +502,11 @@ private fun PomodoroFocusCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(subjects) { subject ->
+                items(
+                    items = subjects,
+                    key = { it },
+                    contentType = { "focus_subject_chip" },
+                ) { subject ->
                     val selected = state.activeFocusLabel == subject
                     FilterChip(
                         selected = selected,
@@ -518,7 +528,7 @@ private fun PomodoroFocusCard(
                         ),
                     )
                 }
-                item(key = "edit_focus_label") {
+                item(key = "edit_focus_label", contentType = "focus_custom_chip") {
                     FilterChip(
                         selected = false,
                         onClick = {
@@ -539,47 +549,26 @@ private fun PomodoroFocusCard(
                 }
             }
 
-            // Circular focus dial
-            val trackColor = colorScheme.surfaceContainerHigh
-            val accentStart by animateColorAsState(
-                targetValue = if (isBreakPhase) flowColors.completedAccent else flowColors.secondaryAccent,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-                label = "study_dial_accent_start",
-            )
-            val accentEnd by animateColorAsState(
-                targetValue = if (isBreakPhase) flowColors.completedAccent else flowColors.liveAccent,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-                label = "study_dial_accent_end",
-            )
-            val phaseLabelColor by animateColorAsState(
+            // Circular focus dial (theme-adaptive Material 3 CircularProgressIndicator)
+            val dialColor by animateColorAsState(
                 targetValue = if (isBreakPhase) flowColors.completedAccent else colorScheme.primary,
-                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-                label = "study_phase_label_color",
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                label = "study_dial_color",
             )
 
             Box(
                 modifier = Modifier.size(188.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val stroke = 11.dp.toPx()
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    )
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            colors = listOf(accentStart, accentEnd, accentStart),
-                        ),
-                        startAngle = -90f,
-                        sweepAngle = (360f * animatedProgress).coerceAtLeast(if (state.isTimerRunning) 4f else 0f),
-                        useCenter = false,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    )
-                }
+                FlowCircularProgressBar(
+                    progress = {
+                        animatedProgressState.value.coerceAtLeast(if (state.isTimerRunning) 0.015f else 0f)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    color = dialColor,
+                    trackColor = colorScheme.surfaceContainerHigh,
+                    strokeWidth = 11.dp,
+                )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     AnimatedContent(
                         targetState = isBreakPhase,
@@ -592,7 +581,7 @@ private fun PomodoroFocusCard(
                             text = if (breakActive) "休息时段" else "专注时段",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = phaseLabelColor,
+                            color = dialColor,
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
@@ -628,8 +617,8 @@ private fun PomodoroFocusCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = accentEnd.copy(alpha = if (flowColors.isDark) 0.18f else 0.12f),
-                    border = BorderStroke(1.dp, accentEnd.copy(alpha = 0.42f)),
+                    color = dialColor.copy(alpha = if (flowColors.isDark) 0.18f else 0.12f),
+                    border = BorderStroke(1.dp, dialColor.copy(alpha = 0.42f)),
                     modifier = Modifier.testTag("study_fluid_cloud_active_pill"),
                 ) {
                     Row(
@@ -640,14 +629,14 @@ private fun PomodoroFocusCard(
                         Icon(
                             imageVector = Icons.Rounded.CloudQueue,
                             contentDescription = null,
-                            tint = accentEnd,
+                            tint = dialColor,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
                             text = if (isBreakPhase) "实况胶囊同步中 · 休息倒计时" else "实况胶囊同步中 · ${state.activeFocusLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = accentEnd,
+                            color = dialColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

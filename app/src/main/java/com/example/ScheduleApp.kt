@@ -63,13 +63,20 @@ class ScheduleApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var initialSyncJob: kotlinx.coroutines.Job? = null
+
+    internal suspend fun awaitInitialSync() {
+        initialSyncJob?.join()
+    }
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
         container.liveUpdateManager.ensureNotificationChannel()
         ScheduleGuardService.ensureNotificationChannel(this)
         // Arm upcoming course & schedule Live Activity alarms immediately on cold start
-        appScope.launch {
+        initialSyncJob = appScope.launch {
             runCatching {
                 container.liveUpdateCoordinator.syncAll(
                     nowMillis = System.currentTimeMillis(),

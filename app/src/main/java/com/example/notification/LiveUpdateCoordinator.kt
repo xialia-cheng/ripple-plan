@@ -10,7 +10,11 @@ import com.example.data.ScheduleDao
 import com.example.data.ScheduleEntity
 import com.example.data.TimetableDao
 import com.example.data.UserPreferencesRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Single source of truth coordinating Room Schedules, Active Timetable Courses, AlarmManager,
@@ -24,12 +28,27 @@ class LiveUpdateCoordinator(
     private val liveUpdateManager: LiveUpdateManager,
     private val onWidgetRefresh: (suspend (Boolean) -> Unit)? = null,
 ) {
+    private val syncMutex = Mutex()
 
     suspend fun syncAll(
         nowMillis: Long = System.currentTimeMillis(),
         forceAlert: Boolean = false,
         rescheduleAlarms: Boolean = false,
     ) {
+        syncMutex.withLock {
+            syncAllLocked(
+                nowMillis = nowMillis,
+                forceAlert = forceAlert,
+                rescheduleAlarms = rescheduleAlarms,
+            )
+        }
+    }
+
+    private suspend fun syncAllLocked(
+        nowMillis: Long = System.currentTimeMillis(),
+        forceAlert: Boolean = false,
+        rescheduleAlarms: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
         liveUpdateManager.purgeExpiredNotificationIfNeeded(nowMillis)
         val settings = preferencesRepository.settings.first()
         liveUpdateManager.setPreferredDndLevel(settings.dndLevel)
@@ -85,6 +104,7 @@ class LiveUpdateCoordinator(
                     showTeacher = settings.fluidCloudShowTeacher,
                     showNotes = settings.fluidCloudShowNotes,
                     showLockscreenDetails = settings.fluidCloudLockscreenDetails,
+                    preferShortCapsuleText = settings.fluidCloudShortCapsuleText,
                 )
                 candidates.add(liveItem)
                 if (rescheduleAlarms && !s.isExpired(nowMillis)) {
@@ -94,8 +114,8 @@ class LiveUpdateCoordinator(
         }
 
         // 2. Resolve upcoming active timetable courses into concrete LiveActivityItems (DST-safe)
+        val activeTimetable = timetableDao.getActiveTimetable()
         if (settings.courseReminderEnabled) {
-            val activeTimetable = timetableDao.getActiveTimetable()
             if (activeTimetable != null) {
                 val courses = timetableDao.getCoursesForTimetable(activeTimetable.id)
                 val sectionTimes = timetableDao.getSectionTimes(activeTimetable.id)
@@ -121,7 +141,6 @@ class LiveUpdateCoordinator(
 
                         val startSlot = sectionTimes[course.startSection] ?: return@forEach
                         val endSlot = sectionTimes[course.endSection] ?: startSlot
-                        val snoozeMs = (state?.snoozeMinutes ?: 0) * 60_000L
 
                         val rawStart = DateTimeUtils.combineDateAndTime(
                             dayMillis,
@@ -133,8 +152,11 @@ class LiveUpdateCoordinator(
                             endSlot.endHour,
                             endSlot.endMinute,
                         )
-                        val startMillis = if (nowMillis >= rawStart) rawStart else rawStart + snoozeMs
-                        val endMillis = (rawEnd + snoozeMs).coerceAtLeast(startMillis + 60_000L)
+                        val (startMillis, endMillis) = LiveActivityItem.resolveCourseWindowMillis(
+                            rawStartMillis = rawStart,
+                            rawEndMillis = rawEnd,
+                            snoozeMinutes = state?.snoozeMinutes ?: 0,
+                        )
                         val secLabel = if (course.startSection == course.endSection) {
                             "第${course.startSection}节"
                         } else {
@@ -159,6 +181,7 @@ class LiveUpdateCoordinator(
                             showTeacher = settings.fluidCloudShowTeacher,
                             showNotes = settings.fluidCloudShowNotes,
                             showLockscreenDetails = settings.fluidCloudLockscreenDetails,
+                            preferShortCapsuleText = settings.fluidCloudShortCapsuleText,
                         )
                         if (liveItem.isLiveEligible(nowMillis)) {
                             candidates.add(liveItem)
@@ -168,6 +191,10 @@ class LiveUpdateCoordinator(
                         }
                     }
                 }
+            }
+        } else if (rescheduleAlarms && activeTimetable != null) {
+            timetableDao.getCoursesForTimetable(activeTimetable.id).forEach { course ->
+                alarmScheduler.cancelAlarmsForCourse(course.id)
             }
         }
 
@@ -192,178 +219,190 @@ class LiveUpdateCoordinator(
     suspend fun triggerCourseLivePreview(
         fallbackTitle: String,
         fallbackLocation: String = "教A-301",
-    ): Long {
-        val now = System.currentTimeMillis()
-        scheduleDao.getActiveTestSchedules().forEach { existingTest ->
-            alarmScheduler.cancelAlarmsForSchedule(existingTest.id)
-            alarmScheduler.cancelAlarmsForTestSchedule(existingTest.id)
-            alarmScheduler.cancelCustomReReminder(isCourse = false, itemId = existingTest.id)
+    ): Long = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            scheduleDao.getActiveTestSchedules().forEach { existingTest ->
+                alarmScheduler.cancelAlarmsForSchedule(existingTest.id)
+                alarmScheduler.cancelAlarmsForTestSchedule(existingTest.id)
+                alarmScheduler.cancelCustomReReminder(isCourse = false, itemId = existingTest.id)
+            }
+            scheduleDao.deleteAllTestSchedules()
+
+            val activeTimetable = timetableDao.getActiveTimetable()
+            val sampleCourse = activeTimetable?.let { tt ->
+                val courses = timetableDao.getCoursesForTimetable(tt.id)
+                val todayIso = DateTimeUtils.isoDayOfWeek(now)
+                courses.firstOrNull { it.dayOfWeek == todayIso } ?: courses.firstOrNull()
+            }
+
+            val courseTitle = sampleCourse?.name?.takeIf { it.isNotBlank() } ?: fallbackTitle
+            val courseLocation = sampleCourse?.location?.trim()?.removePrefix("@")
+                ?.takeIf { it.isNotBlank() } ?: fallbackLocation
+
+            val testSchedule = ScheduleEntity(
+                title = courseTitle,
+                notes = "@$courseLocation · 临近课程实况通知演练：前 15 秒展示课前倒计时，随后自动切入上课进行中阶段。",
+                startTimeMillis = now + 15_000L,
+                endTimeMillis = now + 75_000L,
+                repeatRule = RepeatRule.NONE,
+                reminderMinutesBefore = 1,
+                category = ScheduleCategory.TEST,
+                isCompleted = false,
+                isTestSchedule = true,
+                dismissedLiveUpdate = false,
+            )
+            val newId = scheduleDao.insertSchedule(testSchedule)
+            syncAllLocked(
+                nowMillis = now,
+                forceAlert = true,
+                rescheduleAlarms = true,
+            )
+            newId
         }
-        scheduleDao.deleteAllTestSchedules()
-
-        val activeTimetable = timetableDao.getActiveTimetable()
-        val sampleCourse = activeTimetable?.let { tt ->
-            val courses = timetableDao.getCoursesForTimetable(tt.id)
-            val todayIso = DateTimeUtils.isoDayOfWeek(now)
-            courses.firstOrNull { it.dayOfWeek == todayIso } ?: courses.firstOrNull()
-        }
-
-        val courseTitle = sampleCourse?.name?.takeIf { it.isNotBlank() } ?: fallbackTitle
-        val courseLocation = sampleCourse?.location?.trim()?.removePrefix("@")
-            ?.takeIf { it.isNotBlank() } ?: fallbackLocation
-
-        val testSchedule = ScheduleEntity(
-            title = courseTitle,
-            notes = "@$courseLocation · 临近课程实况通知演练：前 15 秒展示课前倒计时，随后自动切入上课进行中阶段。",
-            startTimeMillis = now + 15_000L,
-            endTimeMillis = now + 75_000L,
-            repeatRule = RepeatRule.NONE,
-            reminderMinutesBefore = 1,
-            category = ScheduleCategory.TEST,
-            isCompleted = false,
-            isTestSchedule = true,
-            dismissedLiveUpdate = false,
-        )
-        val newId = scheduleDao.insertSchedule(testSchedule)
-        syncAll(
-            nowMillis = now,
-            forceAlert = true,
-            rescheduleAlarms = true,
-        )
-        return newId
     }
 
     /**
      * Immediately stops all active Live Update test schedules: cancels their alarms, removes
      * test records, dismisses the test Live Update notification, and restores any real active item.
      */
-    suspend fun stopCourseLivePreview(nowMillis: Long = System.currentTimeMillis()) {
-        val activeTests = scheduleDao.getActiveTestSchedules()
-        activeTests.forEach { item ->
-            alarmScheduler.cancelAlarmsForSchedule(item.id)
-            alarmScheduler.cancelAlarmsForTestSchedule(item.id)
-            alarmScheduler.cancelCustomReReminder(isCourse = false, itemId = item.id)
+    suspend fun stopCourseLivePreview(nowMillis: Long = System.currentTimeMillis()) = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val activeTests = scheduleDao.getActiveTestSchedules()
+            activeTests.forEach { item ->
+                alarmScheduler.cancelAlarmsForSchedule(item.id)
+                alarmScheduler.cancelAlarmsForTestSchedule(item.id)
+                alarmScheduler.cancelCustomReReminder(isCourse = false, itemId = item.id)
+            }
+            scheduleDao.deleteAllTestSchedules()
+            liveUpdateManager.cancelLiveUpdate()
+            syncAllLocked(
+                nowMillis = nowMillis,
+                forceAlert = false,
+                rescheduleAlarms = true,
+            )
         }
-        scheduleDao.deleteAllTestSchedules()
-        liveUpdateManager.cancelLiveUpdate()
-        syncAll(
-            nowMillis = nowMillis,
-            forceAlert = false,
-            rescheduleAlarms = true,
-        )
     }
 
     suspend fun handleCompleteAction(
         sourceType: LiveActivitySourceType,
         sourceId: Long,
         dateKey: String,
-    ) {
-        val now = System.currentTimeMillis()
-        if (sourceType == LiveActivitySourceType.FOCUS) {
-            liveUpdateManager.clearFocusLiveActivity()
+    ) = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            if (sourceType == LiveActivitySourceType.FOCUS) {
+                liveUpdateManager.clearFocusLiveActivity()
+                liveUpdateManager.restoreDndIfEnabledByApp()
+                syncAllLocked(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
+                return@withContext
+            }
+            val existingSchedule = scheduleDao.getScheduleById(sourceId)
+            if (sourceType == LiveActivitySourceType.SCHEDULE || existingSchedule?.isTestSchedule == true) {
+                completeScheduleInternal(sourceId, now)
+            } else {
+                val isoDay = DateTimeUtils.parseDateKeyMillis(dateKey)?.let { DateTimeUtils.isoDayOfWeek(it) }
+                    ?: DateTimeUtils.isoDayOfWeek(now)
+                alarmScheduler.cancelAlarmsForCourseOnDay(sourceId, isoDay)
+                val existing = timetableDao.getCourseState(sourceId, dateKey)
+                timetableDao.upsertCourseState(
+                    CourseOccurrenceStateEntity(
+                        courseId = sourceId,
+                        dateKey = dateKey,
+                        isCompleted = true,
+                        snoozeMinutes = existing?.snoozeMinutes ?: 0,
+                        dismissedLiveUpdate = true,
+                    ),
+                )
+            }
             liveUpdateManager.restoreDndIfEnabledByApp()
-            syncAll(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
-            return
+            syncAllLocked(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
         }
-        val existingSchedule = scheduleDao.getScheduleById(sourceId)
-        if (sourceType == LiveActivitySourceType.SCHEDULE || existingSchedule?.isTestSchedule == true) {
-            completeScheduleInternal(sourceId, now)
-        } else {
-            val isoDay = DateTimeUtils.parseDateKeyMillis(dateKey)?.let { DateTimeUtils.isoDayOfWeek(it) }
-                ?: DateTimeUtils.isoDayOfWeek(now)
-            alarmScheduler.cancelAlarmsForCourseOnDay(sourceId, isoDay)
-            val existing = timetableDao.getCourseState(sourceId, dateKey)
-            timetableDao.upsertCourseState(
-                CourseOccurrenceStateEntity(
-                    courseId = sourceId,
-                    dateKey = dateKey,
-                    isCompleted = true,
-                    snoozeMinutes = existing?.snoozeMinutes ?: 0,
-                    dismissedLiveUpdate = true,
-                ),
-            )
-        }
-        liveUpdateManager.restoreDndIfEnabledByApp()
-        syncAll(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
     }
 
-    suspend fun handleToggleDndAction() {
-        liveUpdateManager.toggleDoNotDisturb()
-        syncAll(nowMillis = System.currentTimeMillis(), forceAlert = false, rescheduleAlarms = false)
+    suspend fun handleToggleDndAction() = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            liveUpdateManager.toggleDoNotDisturb()
+            syncAllLocked(nowMillis = System.currentTimeMillis(), forceAlert = false, rescheduleAlarms = false)
+        }
     }
 
     suspend fun handleSnooze10MinAction(
         sourceType: LiveActivitySourceType,
         sourceId: Long,
         dateKey: String,
-    ) {
-        val now = System.currentTimeMillis()
-        val existingSchedule = scheduleDao.getScheduleById(sourceId)
-        if (sourceType == LiveActivitySourceType.SCHEDULE || existingSchedule?.isTestSchedule == true) {
-            val current = existingSchedule ?: return
-            if (current.isCompleted) return
-            val tenMin = 10 * 60_000L
-            val updated = if (current.isInProgress(now)) {
-                current.copy(endTimeMillis = current.endTimeMillis + tenMin, dismissedLiveUpdate = false)
+    ) = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val existingSchedule = scheduleDao.getScheduleById(sourceId)
+            if (sourceType == LiveActivitySourceType.SCHEDULE || existingSchedule?.isTestSchedule == true) {
+                val current = existingSchedule ?: return@withContext
+                if (current.isCompleted) return@withContext
+                val tenMin = 10 * 60_000L
+                val updated = if (current.isInProgress(now)) {
+                    current.copy(endTimeMillis = current.endTimeMillis + tenMin, dismissedLiveUpdate = false)
+                } else {
+                    current.copy(
+                        startTimeMillis = current.startTimeMillis + tenMin,
+                        endTimeMillis = current.endTimeMillis + tenMin,
+                        dismissedLiveUpdate = false,
+                    )
+                }
+                scheduleDao.updateSchedule(updated)
             } else {
-                current.copy(
-                    startTimeMillis = current.startTimeMillis + tenMin,
-                    endTimeMillis = current.endTimeMillis + tenMin,
-                    dismissedLiveUpdate = false,
+                val existing = timetableDao.getCourseState(sourceId, dateKey)
+                timetableDao.upsertCourseState(
+                    CourseOccurrenceStateEntity(
+                        courseId = sourceId,
+                        dateKey = dateKey,
+                        isCompleted = false,
+                        snoozeMinutes = (existing?.snoozeMinutes ?: 0) + 10,
+                        dismissedLiveUpdate = false,
+                    ),
                 )
             }
-            scheduleDao.updateSchedule(updated)
-        } else {
-            val existing = timetableDao.getCourseState(sourceId, dateKey)
-            timetableDao.upsertCourseState(
-                CourseOccurrenceStateEntity(
-                    courseId = sourceId,
-                    dateKey = dateKey,
-                    isCompleted = false,
-                    snoozeMinutes = (existing?.snoozeMinutes ?: 0) + 10,
-                    dismissedLiveUpdate = false,
-                ),
-            )
+            syncAllLocked(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
         }
-        syncAll(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
     }
 
     suspend fun handleDismissAction(
         sourceType: LiveActivitySourceType,
         sourceId: Long,
         dateKey: String,
-    ) {
-        val now = System.currentTimeMillis()
-        if (sourceType == LiveActivitySourceType.FOCUS) {
-            liveUpdateManager.clearFocusLiveActivity()
-            syncAll(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
-            return
-        }
-        val existingSchedule = scheduleDao.getScheduleById(sourceId)
-        if (sourceType == LiveActivitySourceType.SCHEDULE || existingSchedule?.isTestSchedule == true) {
-            val current = existingSchedule ?: return
-            alarmScheduler.cancelAlarmsForSchedule(current.id)
-            if (current.isTestSchedule) {
-                alarmScheduler.cancelAlarmsForTestSchedule(current.id)
+    ) = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            if (sourceType == LiveActivitySourceType.FOCUS) {
+                liveUpdateManager.clearFocusLiveActivity()
+                syncAllLocked(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
+                return@withContext
             }
-            scheduleDao.updateSchedule(current.copy(dismissedLiveUpdate = true))
-        } else {
-            val isoDay = DateTimeUtils.parseDateKeyMillis(dateKey)?.let { DateTimeUtils.isoDayOfWeek(it) }
-                ?: DateTimeUtils.isoDayOfWeek(now)
-            alarmScheduler.cancelAlarmsForCourseOnDay(sourceId, isoDay)
-            val existing = timetableDao.getCourseState(sourceId, dateKey)
-            timetableDao.upsertCourseState(
-                CourseOccurrenceStateEntity(
-                    courseId = sourceId,
-                    dateKey = dateKey,
-                    isCompleted = existing?.isCompleted ?: false,
-                    snoozeMinutes = existing?.snoozeMinutes ?: 0,
-                    dismissedLiveUpdate = true,
-                ),
-            )
+            val existingSchedule = scheduleDao.getScheduleById(sourceId)
+            if (sourceType == LiveActivitySourceType.SCHEDULE || existingSchedule?.isTestSchedule == true) {
+                val current = existingSchedule ?: return@withContext
+                alarmScheduler.cancelAlarmsForSchedule(current.id)
+                if (current.isTestSchedule) {
+                    alarmScheduler.cancelAlarmsForTestSchedule(current.id)
+                }
+                scheduleDao.updateSchedule(current.copy(dismissedLiveUpdate = true))
+            } else {
+                val isoDay = DateTimeUtils.parseDateKeyMillis(dateKey)?.let { DateTimeUtils.isoDayOfWeek(it) }
+                    ?: DateTimeUtils.isoDayOfWeek(now)
+                alarmScheduler.cancelAlarmsForCourseOnDay(sourceId, isoDay)
+                val existing = timetableDao.getCourseState(sourceId, dateKey)
+                timetableDao.upsertCourseState(
+                    CourseOccurrenceStateEntity(
+                        courseId = sourceId,
+                        dateKey = dateKey,
+                        isCompleted = existing?.isCompleted ?: false,
+                        snoozeMinutes = existing?.snoozeMinutes ?: 0,
+                        dismissedLiveUpdate = true,
+                    ),
+                )
+            }
+            liveUpdateManager.cancelLiveUpdate()
+            syncAllLocked(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
         }
-        liveUpdateManager.cancelLiveUpdate()
-        syncAll(nowMillis = now, forceAlert = false, rescheduleAlarms = true)
     }
 
     private suspend fun completeScheduleInternal(scheduleId: Long, nowMillis: Long) {

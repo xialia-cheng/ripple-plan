@@ -119,19 +119,26 @@ fun MineScreen(
         isGuardServiceActive = ScheduleGuardService.isRunning
     }
 
+    var isBackupProcessing by remember { mutableStateOf(false) }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val success = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val json = timetableViewModel.generateFullBackupJson()
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(json.toByteArray(Charsets.UTF_8))
-                        }
-                        true
-                    }.getOrDefault(false)
+                isBackupProcessing = true
+                val success = try {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val json = timetableViewModel.generateFullBackupJson()
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(json.toByteArray(Charsets.UTF_8))
+                            }
+                            true
+                        }.getOrDefault(false)
+                    }
+                } finally {
+                    isBackupProcessing = false
                 }
                 onShowMessage(if (success) "已导出本地 JSON 备份" else "导出备份失败")
             }
@@ -154,20 +161,31 @@ fun MineScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val jsonText = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    }.getOrNull()
-                }
-                if (jsonText.isNullOrBlank()) {
-                    onShowMessage("无法读取该 JSON 备份文件")
-                } else {
-                    val parsed = TimetableImportExport.parseFullBackupJson(jsonText)
-                    if (parsed == null) {
+                isBackupProcessing = true
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val jsonText = runCatching {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        }.getOrNull()
+                        if (jsonText.isNullOrBlank()) {
+                            null to null
+                        } else {
+                            val parsed = withContext(Dispatchers.Default) {
+                                TimetableImportExport.parseFullBackupJson(jsonText)
+                            }
+                            jsonText to parsed
+                        }
+                    }
+                    val (jsonText, parsed) = result
+                    if (jsonText.isNullOrBlank()) {
+                        onShowMessage("无法读取该 JSON 备份文件")
+                    } else if (parsed == null) {
                         onShowMessage("JSON 备份格式无效，原有数据未作任何改动")
                     } else {
                         pendingBackupPreview = jsonText to parsed
                     }
+                } finally {
+                    isBackupProcessing = false
                 }
             }
         }
@@ -214,7 +232,7 @@ fun MineScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "mine_header") {
+            item(key = "mine_header", contentType = "mine_header") {
                 Text(
                     text = "我的",
                     style = MaterialTheme.typography.headlineSmall,
@@ -224,7 +242,7 @@ fun MineScreen(
             }
 
             // Top Overview Card
-            item(key = "offline_overview_card") {
+            item(key = "offline_overview_card", contentType = "overview_card") {
                 OfflineOverviewCard(
                     activeTimetableName = ttState.activeTimetable?.name ?: "默认课表",
                     courseCount = ttState.courses.size,
@@ -234,7 +252,7 @@ fun MineScreen(
             }
 
             // Group 1: Notifications, Live Updates & Background Guard (expanded by default)
-            item(key = "group_notification_guard") {
+            item(key = "group_notification_guard", contentType = "expandable_group") {
                 val permBadgeColor = if (permissionsReady) flowColors.completedAccent else flowColors.upcomingAccent
                 ExpandableSettingSection(
                     icon = Icons.Rounded.NotificationsActive,
@@ -279,6 +297,7 @@ fun MineScreen(
                             )
                         },
                         onFluidCloudLockscreenDetailsChange = { timetableViewModel.setFluidCloudLockscreenDetails(it) },
+                        onFluidCloudShortCapsuleTextChange = { timetableViewModel.setFluidCloudShortCapsuleText(it) },
                         onBackgroundGuardEnabledChange = { checked ->
                             timetableViewModel.setBackgroundGuardEnabled(checked, context)
                             isGuardServiceActive = checked
@@ -292,7 +311,7 @@ fun MineScreen(
             }
 
             // Group 2: Appearance & Interaction (collapsed by default)
-            item(key = "group_appearance_interaction") {
+            item(key = "group_appearance_interaction", contentType = "expandable_group") {
                 ExpandableSettingSection(
                     icon = Icons.Rounded.Palette,
                     title = "外观与交互",
@@ -329,7 +348,7 @@ fun MineScreen(
             }
 
             // Group 3: Smart Parsing & Data Backup (collapsed by default)
-            item(key = "group_ai_backup") {
+            item(key = "group_ai_backup", contentType = "expandable_group") {
                 ExpandableSettingSection(
                     icon = Icons.Rounded.Psychology,
                     title = "智能解析与数据备份",
@@ -367,12 +386,13 @@ fun MineScreen(
                         onImportJsonBackup = {
                             importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         },
+                        isBackupProcessing = isBackupProcessing || ttState.isBusy,
                     )
                 }
             }
 
             // Group 4: Advanced Debugging & About (collapsed by default)
-            item(key = "group_advanced_about") {
+            item(key = "group_advanced_about", contentType = "expandable_group") {
                 ExpandableSettingSection(
                     icon = Icons.Rounded.Tune,
                     title = "高级调试与关于",
@@ -420,7 +440,7 @@ fun MineScreen(
                 }
             }
 
-            item(key = "mine_bottom_spacer") {
+            item(key = "mine_bottom_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }

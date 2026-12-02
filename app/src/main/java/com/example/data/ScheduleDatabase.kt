@@ -54,6 +54,9 @@ abstract class ScheduleDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: ScheduleDatabase? = null
 
+        @Volatile
+        private var instanceAppRef: java.lang.ref.WeakReference<Context>? = null
+
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE courses ADD COLUMN customColorHex TEXT NOT NULL DEFAULT ''")
@@ -70,16 +73,29 @@ abstract class ScheduleDatabase : RoomDatabase() {
         }
 
         fun getInstance(context: Context): ScheduleDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
+            val appContext = context.applicationContext ?: context
+            val existing = INSTANCE
+            if (existing != null && instanceAppRef?.get() === appContext) {
+                return existing
+            }
+            return synchronized(this) {
+                val locked = INSTANCE
+                if (locked != null && instanceAppRef?.get() === appContext) {
+                    return@synchronized locked
+                }
+                runCatching { locked?.close() }
+                Room.databaseBuilder(
+                    appContext,
                     ScheduleDatabase::class.java,
                     "flow_schedule_db",
                 )
                     .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
-                    .also { INSTANCE = it }
+                    .also {
+                        INSTANCE = it
+                        instanceAppRef = java.lang.ref.WeakReference(appContext)
+                    }
             }
         }
     }

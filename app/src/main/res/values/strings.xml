@@ -17,6 +17,7 @@
 
     <string name="action_complete">已完成</string>
     <string name="action_snooze_10m">延后 10 分钟</string>
+    <string name="action_snooze_10m_short">推迟 10 分</string>
     <string name="action_toggle_dnd">切换免打扰</string>
     <string name="action_end_now">立即结束</string>
     <string name="status_dnd_enabled">免打扰已开启</string>

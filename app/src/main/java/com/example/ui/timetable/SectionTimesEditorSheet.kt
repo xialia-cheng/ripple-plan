@@ -69,8 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -280,7 +280,7 @@ fun SectionTimesEditorSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // 2a. Total Daily Sections Stepper Card (6..16)
-                item(key = "section_count_card") {
+                item(key = "section_count_card", contentType = "section_count_card") {
                     SectionCountStepperCard(
                         sectionCount = editableTimes.size,
                         maxCourseSection = maxCourseSection,
@@ -290,7 +290,7 @@ fun SectionTimesEditorSheet(
                 }
 
                 // 2b. Collapsible Batch Schedule Generator Toolbar
-                item(key = "batch_generator_card") {
+                item(key = "batch_generator_card", contentType = "batch_generator_card") {
                     BatchGeneratorCard(
                         expanded = batchExpanded,
                         onToggleExpanded = { batchExpanded = !batchExpanded },
@@ -351,7 +351,7 @@ fun SectionTimesEditorSheet(
                 }
 
                 if (invalidSectionNumbers.isNotEmpty()) {
-                    item(key = "invalid_warning_banner") {
+                    item(key = "invalid_warning_banner", contentType = "warning_banner") {
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = colorScheme.errorContainer,
@@ -383,6 +383,7 @@ fun SectionTimesEditorSheet(
                 itemsIndexed(
                     items = editableTimes,
                     key = { _, slot -> "section_slot_${slot.sectionNumber}" },
+                    contentType = { _, _ -> "section_slot_row" },
                 ) { index, slot ->
                     val currentPeriod = BellScheduleGenerator.periodLabelFor(slot)
                     val prevSlot = editableTimes.getOrNull(index - 1)
@@ -415,7 +416,7 @@ fun SectionTimesEditorSheet(
                     }
                 }
 
-                item(key = "bottom_sync_note") {
+                item(key = "bottom_sync_note", contentType = "sync_note") {
                     Text(
                         text = "保存后立即同步课表左侧时间轴、已有课程起止时间，并重新计算所有精确闹钟与实况通知倒计时。",
                         style = MaterialTheme.typography.bodySmall,
@@ -1086,7 +1087,7 @@ private fun PeriodStartTimeButton(
                 haptics.tick()
                 onClick()
             }
-            .alpha(if (enabled) 1f else 0.5f),
+            .graphicsLayer { alpha = if (enabled) 1f else 0.5f },
     ) {
         Column(
             modifier = Modifier
@@ -1720,7 +1721,11 @@ private fun NumericWheelPicker(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            itemsIndexed(values, key = { _, v -> v }) { index, value ->
+            itemsIndexed(
+                items = values,
+                key = { _, v -> v },
+                contentType = { _, _ -> "wheel_digit_item" },
+            ) { index, value ->
                 val isSelected = value == selectedValue
                 Box(
                     modifier = Modifier

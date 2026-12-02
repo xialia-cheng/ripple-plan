@@ -78,6 +78,7 @@ data class ScheduleUiState(
     val editingSchedule: ScheduleEntity? = null,
     val quickActionSchedule: ScheduleEntity? = null,
     val reReminderVersion: Int = 0,
+    val isInitializing: Boolean = false,
 ) {
     val isDayScopedFilter: Boolean
         get() = selectedFilter == ScheduleFilter.TODAY ||
@@ -276,6 +277,7 @@ class ScheduleViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = ScheduleUiState(
+            isInitializing = true,
             permissionStatus = liveUpdateManager.refreshPermissionStatus(),
             activeLiveActivity = liveUpdateManager.activeLiveActivity.value,
         ),
@@ -309,22 +311,33 @@ class ScheduleViewModel(
                 val activeLive = state.activeLiveActivity
                 val hero = state.heroSchedule
 
+                val shortCapsuleTag = if (activeLive != null && activeLive.preferShortCapsuleText) {
+                    val targetMillis = if (activeLive.isInProgress(now)) activeLive.endTimeMillis else activeLive.startTimeMillis
+                    val remainingMillis = (targetMillis - now).coerceAtLeast(0L)
+                    if (activeLive.isTest || remainingMillis > 60_000L) {
+                        "|SC:${activeLive.capsuleChipText(now)}"
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+
                 val livePhaseKey = when {
-                    activeLive != null && activeLive.isInProgress(now) -> "${activeLive.uniqueKey}|ACTIVE"
-                    activeLive != null && activeLive.isInReminderWindow(now) -> "${activeLive.uniqueKey}|PREP"
+                    activeLive != null && activeLive.isInProgress(now) -> "${activeLive.uniqueKey}|ACTIVE$shortCapsuleTag"
+                    activeLive != null && activeLive.isInReminderWindow(now) -> "${activeLive.uniqueKey}|PREP$shortCapsuleTag"
                     hero != null && hero.isInProgress(now) -> "HERO_${hero.id}|ACTIVE"
                     hero != null && hero.isInReminderWindow(now) -> "HERO_${hero.id}|PREP"
                     else -> null
                 }
 
-                val purgedExpired = liveUpdateManager.purgeExpiredNotificationIfNeeded(now)
                 val transitionOccurred = livePhaseKey != lastLivePhaseKey
                 val activeExpired = activeLive != null && now >= activeLive.endTimeMillis
                 val expiredHero = hero != null && hero.isExpired(now)
 
-                // Never poll notify() every second: SystemUI Chronometer ticks natively every second.
-                // Only sync on actual phase transitions (prep -> active, expiry, or new eligible item).
-                if (purgedExpired || transitionOccurred || activeExpired || expiredHero) {
+                // Never poll notify() or binder activeNotifications every second on the main thread.
+                // Only trigger IO sync on phase/short-text transitions or memory-detected expiry.
+                if (transitionOccurred || activeExpired || expiredHero) {
                     lastLivePhaseKey = livePhaseKey
                     lastLiveScheduleId = if (state.isHeroLiveActive) hero?.id else null
                     lastNotificationSyncAt = now

@@ -50,7 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -86,7 +86,7 @@ fun TimetableImportQuickGuideCard(
     val flowColors = FlowTheme.colors
     val haptics = rememberAppHaptics()
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "import_quick_guide_arrow",
@@ -145,7 +145,9 @@ fun TimetableImportQuickGuideCard(
                     tint = colorScheme.primary,
                     modifier = Modifier
                         .size(20.dp)
-                        .rotate(arrowRotation),
+                        .graphicsLayer {
+                            rotationZ = arrowRotationState.value
+                        },
                 )
             }
 
@@ -394,7 +396,7 @@ private fun ExpandableTutorialCard(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val haptics = rememberAppHaptics()
-    val rotation by animateFloatAsState(
+    val rotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "tutorial_card_arrow_$headerTestTag",
@@ -453,7 +455,9 @@ private fun ExpandableTutorialCard(
                     tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(20.dp)
-                        .rotate(rotation),
+                        .graphicsLayer {
+                            rotationZ = rotationState.value
+                        },
                 )
             }
 

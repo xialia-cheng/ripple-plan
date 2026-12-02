@@ -32,7 +32,7 @@
 
 ## 下载与更新
 
-打开 **[GitHub 最新发布](https://github.com/xialia-cheng/ripple-plan/releases/latest)**，在 **Assets** 中下载最新 `APK` 安装包。应用支持 **Android 7.0（API 24）及以上版本**。应用内支持官方 API 与公共镜像**双路并发竞速检查更新**，并提供**官方直连 / 高速镜像 / 稳定镜像**三线路选择下载。
+打开 **[GitHub 最新发布](https://github.com/xialia-cheng/ripple-plan/releases/latest)**，在 **Assets** 中下载最新 `APK` 安装包。应用支持 **Android 7.0（API 24）及以上版本**。应用内支持官方 API 与公共镜像**双路并发竞速检查更新**，支持**官方直连 / 高速镜像 / 稳定镜像**三线路切换，并在更新弹窗内直接完成**应用内流式下载（实时进度条 + 取消下载）与系统覆盖安装**。
 
 ---
 

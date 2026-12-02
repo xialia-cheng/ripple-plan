@@ -15,7 +15,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,6 +67,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,8 +75,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -99,6 +97,8 @@ import com.example.data.ScheduleEntity
 import com.example.data.TagIconCatalog
 import com.example.data.WeekStartDay
 import com.example.ui.components.CustomTagManagerDialog
+import com.example.ui.components.FlowCircularProgressBar
+import com.example.ui.components.FlowLoadingBanner
 import com.example.ui.components.HeroLiveCard
 import com.example.ui.components.ScheduleItemCard
 import com.example.ui.components.ScheduleListSectionHeader
@@ -108,6 +108,7 @@ import com.example.ui.components.rememberScrollAwareFabState
 import com.example.ui.theme.FlowMotion
 import com.example.ui.theme.FlowTheme
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun HomeScreen(
@@ -128,13 +129,16 @@ fun HomeScreen(
     androidx.compose.runtime.LaunchedEffect(state.selectedDateMillis, state.selectedFilter) {
         fabScrollState.expand()
     }
-    androidx.compose.runtime.LaunchedEffect(
-        compactListState.firstVisibleItemIndex,
-        compactListState.firstVisibleItemScrollOffset,
-    ) {
-        if (compactListState.firstVisibleItemIndex == 0 && compactListState.firstVisibleItemScrollOffset <= 12) {
-            fabScrollState.expand()
+    androidx.compose.runtime.LaunchedEffect(compactListState) {
+        snapshotFlow {
+            compactListState.firstVisibleItemIndex == 0 && compactListState.firstVisibleItemScrollOffset <= 12
         }
+            .distinctUntilChanged()
+            .collect { atTop ->
+                if (atTop) {
+                    fabScrollState.expand()
+                }
+            }
     }
 
     Scaffold(
@@ -240,14 +244,20 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                 contentPadding = PaddingValues(bottom = 84.dp),
                             ) {
-                                item {
+                                item(key = "expanded_loading_banner", contentType = "loading_banner") {
+                                    FlowLoadingBanner(
+                                        visible = state.isInitializing,
+                                        message = "正在加载今日日程...",
+                                    )
+                                }
+                                item(key = "expanded_today_summary", contentType = "today_summary") {
                                     TodaySummaryCard(
                                         pendingCount = state.todayPendingCount,
                                         completedCount = state.todayCompletedCount,
                                         totalCount = state.todayTotalCount,
                                     )
                                 }
-                                item {
+                                item(key = "expanded_hero_card", contentType = "hero_card") {
                                     HeroLiveCard(
                                         schedule = state.heroSchedule,
                                         nowMillis = state.nowMillis,
@@ -290,7 +300,14 @@ fun HomeScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item(key = "today_summary") {
+                        item(key = "home_loading_banner", contentType = "loading_banner") {
+                            FlowLoadingBanner(
+                                visible = state.isInitializing,
+                                message = "正在加载日程数据...",
+                            )
+                        }
+
+                        item(key = "today_summary", contentType = "today_summary") {
                             TodaySummaryCard(
                                 pendingCount = state.todayPendingCount,
                                 completedCount = state.todayCompletedCount,
@@ -298,14 +315,14 @@ fun HomeScreen(
                             )
                         }
 
-                        item(key = "hero_section_title") {
+                        item(key = "hero_section_title", contentType = "section_title") {
                             SectionTitleRow(
                                 title = if (state.isHeroLiveActive) "当前进行中 · 实况通知已激活" else "当前进行中 / 即将开始",
                                 trailingHint = if (state.isHeroLiveActive) "状态栏实况胶囊或进度通知同步中" else null,
                             )
                         }
 
-                        item(key = "hero_card") {
+                        item(key = "hero_card", contentType = "hero_card") {
                             HeroLiveCard(
                                 schedule = state.heroSchedule,
                                 nowMillis = state.nowMillis,
@@ -317,7 +334,7 @@ fun HomeScreen(
                             )
                         }
 
-                        item(key = "filter_row") {
+                        item(key = "filter_row", contentType = "filter_row") {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 FilterChipsRow(
                                     selected = state.selectedFilter,
@@ -389,7 +406,7 @@ private fun LazyListScope.scheduleTimelineItems(
     onLongClick: (ScheduleEntity) -> Unit,
 ) {
     if (groups.isEmpty()) {
-        item(key = "empty_state") {
+        item(key = "empty_state", contentType = "empty_state") {
             EmptyScheduleCard(
                 selectedDateMillis = selectedDateMillis,
                 nowMillis = nowMillis,
@@ -408,7 +425,7 @@ private fun LazyListScope.scheduleTimelineItems(
     }
 
     groups.forEach { group ->
-        item(key = "header_${group.key}") {
+        item(key = "header_${group.key}", contentType = "section_header") {
             ScheduleListSectionHeader(
                 title = group.title,
                 count = group.items.size,
@@ -423,6 +440,7 @@ private fun LazyListScope.scheduleTimelineItems(
         itemsIndexed(
             items = group.items,
             key = { _, item -> item.id },
+            contentType = { _, _ -> "schedule_item_card" },
         ) { index, schedule ->
             ScheduleItemCard(
                 schedule = schedule,
@@ -794,15 +812,16 @@ private fun TodaySummaryCard(
     val cardShape = MaterialTheme.shapes.large
 
     val ratio = if (totalCount == 0) 0f else completedCount.toFloat() / totalCount.toFloat()
-    val animatedRatio by animateFloatAsState(
+    val animatedRatioState = animateFloatAsState(
         targetValue = ratio,
         animationSpec = FlowMotion.standardSpring(),
         label = "today_ring",
     )
-
-    val ringTrackColor = colorScheme.surfaceContainerHigh
-    val ringStartColor = flowColors.secondaryAccent
-    val ringEndColor = flowColors.liveAccent
+    val ringColor = if (totalCount > 0 && pendingCount == 0) {
+        flowColors.completedAccent
+    } else {
+        colorScheme.primary
+    }
 
     val cardModifier = if (!flowColors.isDark) {
         Modifier
@@ -871,35 +890,19 @@ private fun TodaySummaryCard(
                 modifier = Modifier.size(60.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(56.dp)) {
-                    val strokeWidth = 6.dp.toPx()
-                    drawArc(
-                        color = ringTrackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            colors = listOf(ringStartColor, ringEndColor, ringStartColor),
-                        ),
-                        startAngle = -90f,
-                        sweepAngle = 360f * animatedRatio,
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                }
+                FlowCircularProgressBar(
+                    progress = { animatedRatioState.value },
+                    modifier = Modifier.size(56.dp),
+                    color = ringColor,
+                    trackColor = colorScheme.surfaceContainerHigh,
+                    strokeWidth = 6.dp,
+                )
                 Text(
-                    text = "${(animatedRatio * 100).toInt()}%",
+                    text = "${(ratio * 100).toInt()}%",
                     fontFamily = MonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
-                    color = if (totalCount > 0 && pendingCount == 0) {
-                        flowColors.completedAccent
-                    } else {
-                        colorScheme.primary
-                    },
+                    color = ringColor,
                 )
             }
         }
@@ -1219,7 +1222,7 @@ private fun ScheduleTimelinePane(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 84.dp),
     ) {
-        item(key = "filter_row") {
+        item(key = "filter_row", contentType = "filter_row") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 FilterChipsRow(
                     selected = state.selectedFilter,

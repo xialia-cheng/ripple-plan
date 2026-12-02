@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,12 +79,17 @@ import com.example.R
 import com.example.data.CustomAiConfig
 import com.example.data.UpdateMirrorSource
 import com.example.smart.OpenAiCompatibleClient
+import com.example.ui.components.FlowCircularProgressBar
+import com.example.ui.components.FlowLinearProgressBar
+import com.example.ui.components.FlowLoadingBanner
 import com.example.ui.components.SelectablePillOption
 import com.example.ui.components.rememberAppHaptics
 import com.example.ui.theme.FlowTheme
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.update.ApkDownloadState
 import com.example.ui.update.AppUpdateUiState
 import com.example.ui.update.UpdateMirrorChipRow
+import com.example.update.AppUpdateChecker
 
 @Composable
 internal fun AiAndBackupSectionContent(
@@ -97,6 +101,7 @@ internal fun AiAndBackupSectionContent(
     onClearAiConfig: () -> Unit,
     onExportJsonBackup: () -> Unit,
     onImportJsonBackup: () -> Unit,
+    isBackupProcessing: Boolean = false,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val flowColors = FlowTheme.colors
@@ -120,6 +125,11 @@ internal fun AiAndBackupSectionContent(
             text = "本地 JSON 数据备份与迁移",
             style = MaterialTheme.typography.titleSmall,
             color = colorScheme.onSurface,
+        )
+        FlowLoadingBanner(
+            visible = isBackupProcessing,
+            message = "正在处理 JSON 备份数据，请稍候...",
+            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
         )
         Spacer(modifier = Modifier.height(4.dp))
 
@@ -310,7 +320,14 @@ internal fun AdvancedAndAboutSectionContent(
                 Text(
                     text = when {
                         updateState.isChecking -> "正在双路竞速检查 GitHub Releases 最新版本..."
-                        updateState.availableRelease != null -> "点击查看更新日志并前往浏览器下载新版本"
+                        updateState.downloadState is ApkDownloadState.Downloading -> {
+                            val dl = updateState.downloadState
+                            val pct = dl.progress?.let { "${(it * 100).toInt()}%" } ?: "下载中"
+                            "正在后台下载安装包（$pct · ${AppUpdateChecker.formatFileSize(dl.downloadedBytes)}）"
+                        }
+                        updateState.downloadState is ApkDownloadState.ReadyToInstall ->
+                            "安装包已下载完成，点击立即安装升级"
+                        updateState.availableRelease != null -> "点击查看更新日志并应用内下载更新"
                         !updateState.lastStatusHint.isNullOrBlank() -> updateState.lastStatusHint
                         else -> "双路竞速只读检查 GitHub Releases，不上传个人数据"
                     },
@@ -319,18 +336,46 @@ internal fun AdvancedAndAboutSectionContent(
                 )
             }
         }
-        if (updateState.isChecking) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = colorScheme.onSurfaceVariant,
-            )
+        val dlState = updateState.downloadState
+        val isBusy = updateState.isChecking || dlState is ApkDownloadState.Downloading
+        AnimatedContent(
+            targetState = isBusy,
+            transitionSpec = {
+                fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(140, easing = FastOutSlowInEasing))
+            },
+            label = "mine_update_row_indicator",
+        ) { loading ->
+            if (loading) {
+                val fraction = (dlState as? ApkDownloadState.Downloading)?.progress
+                FlowCircularProgressBar(
+                    progress = if (fraction != null) ({ fraction }) else null,
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                )
+            }
         }
+    }
+
+    AnimatedVisibility(
+        visible = updateState.downloadState is ApkDownloadState.Downloading,
+        enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+        exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(140)),
+    ) {
+        val active = updateState.downloadState as? ApkDownloadState.Downloading
+        FlowLinearProgressBar(
+            progress = active?.progress?.let { frac -> { frac } },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .height(5.dp),
+        )
     }
 
     UpdateMirrorChipRow(
@@ -958,21 +1003,35 @@ private fun CustomAiSettingsBlock(
                     .testTag("ai_test_connection_button"),
                 shape = MaterialTheme.shapes.medium,
             ) {
-                if (isTesting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("测试中...")
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.NetworkCheck,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("测试接口")
+                AnimatedContent(
+                    targetState = isTesting,
+                    transitionSpec = {
+                        fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(140, easing = FastOutSlowInEasing))
+                    },
+                    label = "ai_test_button_loading",
+                ) { testing ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        if (testing) {
+                            FlowCircularProgressBar(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("测试中...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.NetworkCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("测试接口")
+                        }
+                    }
                 }
             }
         }
