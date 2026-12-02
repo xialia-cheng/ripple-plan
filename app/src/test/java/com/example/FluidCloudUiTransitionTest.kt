@@ -180,4 +180,36 @@ class FluidCloudUiTransitionTest {
         composeTestRule.onNodeWithTag("hero_idle_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("hero_live_card").assertDoesNotExist()
     }
+
+    @Test
+    fun `hero live card displays non-zero prep stage progress matching two-stage live track`() {
+        val start = 1_700_000_600_000L
+        val end = start + 60 * 60_000L
+        val schedule = ScheduleEntity(
+            id = 88L,
+            title = "编译期检查",
+            startTimeMillis = start,
+            endTimeMillis = end,
+            reminderMinutesBefore = 15,
+        )
+        // 5 minutes before start -> 10m elapsed in 15m lead window -> 20% (200/1000)
+        val prepNow = start - 5 * 60_000L
+
+        composeTestRule.setContent {
+            FlowScheduleTheme {
+                HeroLiveCard(
+                    schedule = schedule,
+                    nowMillis = prepNow,
+                    isLiveActive = true,
+                    onComplete = {},
+                    onSnooze10Min = {},
+                    onEdit = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hero_live_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("20%").assertIsDisplayed()
+    }
 }

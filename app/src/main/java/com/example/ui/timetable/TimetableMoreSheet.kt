@@ -125,6 +125,7 @@ fun TimetableMoreSheet(
     onSetDndLevel: (DndLevel) -> Unit,
     onSetFluidCloudDisplayOptions: (showLocation: Boolean, showTeacher: Boolean, showNotes: Boolean) -> Unit,
     onSetFluidCloudLockscreenDetails: (Boolean) -> Unit,
+    onSetFluidCloudShortCapsuleText: (Boolean) -> Unit = {},
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetUseDynamicColor: (Boolean) -> Unit = {},
     onSetCompactMode: (Boolean) -> Unit,
@@ -565,11 +566,13 @@ fun TimetableMoreSheet(
             showTeacher = state.settings.fluidCloudShowTeacher,
             showNotes = state.settings.fluidCloudShowNotes,
             lockscreenDetails = state.settings.fluidCloudLockscreenDetails,
+            shortCapsuleText = state.settings.fluidCloudShortCapsuleText,
             onToggleEnabled = onSetCourseReminderEnabled,
             onSelectLeadMinutes = onSetCourseReminderLeadMinutes,
             onSelectDndLevel = onSetDndLevel,
             onSetFluidCloudDisplayOptions = onSetFluidCloudDisplayOptions,
             onSetLockscreenDetails = onSetFluidCloudLockscreenDetails,
+            onSetShortCapsuleText = onSetFluidCloudShortCapsuleText,
             onOpenPermissions = {
                 showReminderDialog = false
                 onDismiss()
@@ -1483,11 +1486,13 @@ private fun CourseReminderDialog(
     showTeacher: Boolean,
     showNotes: Boolean,
     lockscreenDetails: Boolean,
+    shortCapsuleText: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectLeadMinutes: (Int) -> Unit,
     onSelectDndLevel: (DndLevel) -> Unit,
     onSetFluidCloudDisplayOptions: (showLocation: Boolean, showTeacher: Boolean, showNotes: Boolean) -> Unit,
     onSetLockscreenDetails: (Boolean) -> Unit,
+    onSetShortCapsuleText: (Boolean) -> Unit,
     onOpenPermissions: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1606,6 +1611,11 @@ private fun CourseReminderDialog(
                     title = "锁屏展示课程与日程详情（默认关闭）",
                     checked = lockscreenDetails,
                     onCheckedChange = onSetLockscreenDetails,
+                )
+                SwitchSettingRow(
+                    title = "状态栏胶囊展示课程简称（默认原生秒表）",
+                    checked = shortCapsuleText,
+                    onCheckedChange = onSetShortCapsuleText,
                 )
 
                 TextButton(

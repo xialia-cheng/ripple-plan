@@ -39,7 +39,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     ScheduleGuardService.tryStart(context)
                 }
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

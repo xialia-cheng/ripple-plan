@@ -93,7 +93,7 @@ data class ScheduleEntity(
                 ((elapsed * 300L) / leadTotal).toInt().coerceIn(0, 300)
             }
             isInProgress(nowMillis) -> {
-                val hasLead = reminderMinutesBefore > 0 && !isTestSchedule
+                val hasLead = reminderMinutesBefore > 0
                 val startMark = if (hasLead) 300 else 0
                 val span = 1000 - startMark
                 val elapsed = (nowMillis - startTimeMillis).coerceIn(0L, durationMillis)

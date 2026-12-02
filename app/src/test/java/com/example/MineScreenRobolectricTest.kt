@@ -20,6 +20,7 @@ import com.example.ui.smart.SmartCaptureViewModel
 import com.example.ui.theme.FlowScheduleTheme
 import com.example.ui.timetable.TimetableViewModel
 import com.example.ui.update.AppUpdateViewModel
+import kotlinx.coroutines.flow.first
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -308,6 +309,83 @@ class MineScreenRobolectricTest {
             kotlinx.coroutines.runBlocking {
                 container.scheduleRepository.stopTestFluidCloudSchedules()
             }
+        }
+    }
+
+    @Test
+    fun `fluid cloud disclosure exposes short capsule toggle and persists selection`() {
+        val app = ApplicationProvider.getApplicationContext<ScheduleApp>()
+        val container = app.container
+        kotlinx.coroutines.runBlocking {
+            app.awaitInitialSync()
+            container.preferencesRepository.setFluidCloudShortCapsuleText(false)
+        }
+
+        val scheduleVm = ScheduleViewModel(
+            repository = container.scheduleRepository,
+            preferencesRepository = container.preferencesRepository,
+            liveUpdateManager = container.liveUpdateManager,
+        )
+        val timetableVm = TimetableViewModel(
+            timetableRepository = container.timetableRepository,
+            preferencesRepository = container.preferencesRepository,
+            liveUpdateCoordinator = container.liveUpdateCoordinator,
+        )
+        val smartVm = SmartCaptureViewModel(
+            orchestrator = container.smartCaptureOrchestrator,
+            preferencesRepository = container.preferencesRepository,
+        )
+        val updateVm = AppUpdateViewModel(
+            preferencesRepository = container.preferencesRepository,
+        )
+        val vmStore = ViewModelStore().apply {
+            put("schedule", scheduleVm)
+            put("timetable", timetableVm)
+            put("smart", smartVm)
+            put("update", updateVm)
+        }
+        try {
+            composeTestRule.setContent {
+                FlowScheduleTheme {
+                    MineScreen(
+                        timetableViewModel = timetableVm,
+                        scheduleViewModel = scheduleVm,
+                        smartCaptureViewModel = smartVm,
+                        appUpdateViewModel = updateVm,
+                        onOpenPermissions = {},
+                        onOpenDndPolicySettings = {},
+                        onTriggerFluidCloudTest = {},
+                        onShowMessage = {},
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_fc_fields_toggle")
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("mine_switch_fc_short_capsule")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!timetableVm.uiState.value.settings.fluidCloudShortCapsuleText) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                composeTestRule.waitForIdle()
+                if (timetableVm.uiState.value.settings.fluidCloudShortCapsuleText) break
+                if (System.currentTimeMillis() >= deadline) {
+                    org.junit.Assert.fail("Expected fluidCloudShortCapsuleText to become true within 5000ms")
+                }
+                Thread.sleep(20L)
+            }
+        } finally {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    container.preferencesRepository.setFluidCloudShortCapsuleText(false)
+                }
+            }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            vmStore.clear()
         }
     }
 }

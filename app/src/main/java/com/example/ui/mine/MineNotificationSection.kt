@@ -84,6 +84,7 @@ internal fun NotificationAndGuardSectionContent(
     onDndLevelChange: (DndLevel) -> Unit,
     onFluidCloudDisplayOptionsChange: (Boolean, Boolean, Boolean) -> Unit,
     onFluidCloudLockscreenDetailsChange: (Boolean) -> Unit,
+    onFluidCloudShortCapsuleTextChange: (Boolean) -> Unit,
     onBackgroundGuardEnabledChange: (Boolean) -> Unit,
     onExcludeFromRecentsChange: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -286,6 +287,7 @@ internal fun NotificationAndGuardSectionContent(
             if (settings.fluidCloudShowLocation) add("地点")
             if (settings.fluidCloudShowTeacher) add("教师")
             if (settings.fluidCloudShowNotes) add("备注")
+            if (settings.fluidCloudShortCapsuleText) add("胶囊简称")
         }.ifEmpty { listOf("仅事件名称") }.joinToString(" · ")
 
         InlineSubDisclosureCard(
@@ -295,6 +297,13 @@ internal fun NotificationAndGuardSectionContent(
             onToggle = { displayDetailsExpanded = !displayDetailsExpanded },
             testTag = "mine_fc_fields_toggle",
         ) {
+            SwitchSettingRow(
+                title = "状态栏胶囊展示课程简称",
+                subtitle = "默认关闭使用原生秒表；开启后展示课程简称与分钟倒计时（建议配合后台守护每分钟刷新）",
+                checked = settings.fluidCloudShortCapsuleText,
+                onCheckedChange = onFluidCloudShortCapsuleTextChange,
+                switchTestTag = "mine_switch_fc_short_capsule",
+            )
             SwitchSettingRow(
                 title = "展示地点 / 教室",
                 subtitle = "在实况通知标题与展开卡片中显示 @教室 或地点",

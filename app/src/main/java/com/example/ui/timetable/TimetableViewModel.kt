@@ -765,6 +765,13 @@ class TimetableViewModel(
         }
     }
 
+    fun setFluidCloudShortCapsuleText(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setFluidCloudShortCapsuleText(enabled)
+            liveUpdateCoordinator.syncAll(rescheduleAlarms = false)
+        }
+    }
+
     fun setHapticFeedbackEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setHapticFeedbackEnabled(enabled)

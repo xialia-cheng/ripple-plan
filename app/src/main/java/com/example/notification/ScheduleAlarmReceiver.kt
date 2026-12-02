@@ -36,7 +36,7 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                     }
                 } finally {
                     releaseWakeLockSafely(wakeLock)
-                    pendingResult.finish()
+                    pendingResult?.finish()
                 }
             }
             return
@@ -67,7 +67,7 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                     )
                 } finally {
                     releaseWakeLockSafely(wakeLock)
-                    pendingResult.finish()
+                    pendingResult?.finish()
                 }
             }
             return
@@ -97,13 +97,10 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
         val app = context.applicationContext as ScheduleApp
         val liveUpdateManager = app.container.liveUpdateManager
 
-        // Double-safety guard: immediately cancel & restore DND on PHASE_END or whenever current
-        // time has already passed the active notification's end timestamp.
-        if (phase == ScheduleAlarmScheduler.PHASE_END) {
-            liveUpdateManager.cancelLiveUpdate()
-        } else {
-            liveUpdateManager.purgeExpiredNotificationIfNeeded(effectiveNow)
-        }
+        // Double-safety guard: only clear the notification immediately if the active live item's
+        // end timestamp has genuinely passed. Avoid unconditional cancelLiveUpdate() on arbitrary
+        // PHASE_END alarms so finishing event A never kills an active Focus timer or concurrent event B.
+        liveUpdateManager.purgeExpiredNotificationIfNeeded(effectiveNow)
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -122,7 +119,7 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                 )
             } finally {
                 releaseWakeLockSafely(wakeLock)
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

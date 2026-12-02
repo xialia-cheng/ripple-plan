@@ -354,14 +354,17 @@ fun FluidCloudCapsuleBanner(
             }
 
             // Sleek live progress track along the bottom edge of the Fluid Cloud banner
-            FlowLinearProgressBar(
+            FlowSegmentedLiveProgressBar(
                 progress = { animatedProgressState.value.coerceIn(0.03f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
                     .height(4.dp),
-                color = animatedAccent,
+                hasLeadPrepSegment = item.hasLeadPrepSegment(),
+                prepColor = animatedSecondary,
+                activeColor = animatedAccent,
+                dividerColor = colorScheme.surface,
             )
         }
     }

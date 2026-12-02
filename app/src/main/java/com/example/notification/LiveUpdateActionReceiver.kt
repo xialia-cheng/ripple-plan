@@ -39,7 +39,7 @@ class LiveUpdateActionReceiver : BroadcastReceiver() {
                     ACTION_DISMISSED -> coordinator.handleDismissAction(sourceType, sourceId, dateKey)
                 }
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

@@ -297,6 +297,7 @@ fun MineScreen(
                             )
                         },
                         onFluidCloudLockscreenDetailsChange = { timetableViewModel.setFluidCloudLockscreenDetails(it) },
+                        onFluidCloudShortCapsuleTextChange = { timetableViewModel.setFluidCloudShortCapsuleText(it) },
                         onBackgroundGuardEnabledChange = { checked ->
                             timetableViewModel.setBackgroundGuardEnabled(checked, context)
                             isGuardServiceActive = checked

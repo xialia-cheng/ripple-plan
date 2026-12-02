@@ -23,6 +23,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -40,6 +41,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * and system-level countdown chronometer for cross-app capsule & lock-screen updates.
  */
 class LiveUpdateManager(private val context: Context) {
+
+    private val syncLock = Any()
 
     private val notificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -66,10 +69,12 @@ class LiveUpdateManager(private val context: Context) {
     private var currentlyPostedIsInProgress: Boolean? = null
     @Volatile
     private var currentlyPostedTargetMillis: Long? = null
+    @Volatile
     private var lastPromotableCharacteristics: Boolean? = null
 
     fun isCurrentlyPostedInProgress(): Boolean = currentlyPostedIsInProgress == true
 
+    @Volatile
     private var activeFocusItem: LiveActivityItem? = null
 
     private var dndEnabledByApp: Boolean
@@ -214,7 +219,7 @@ class LiveUpdateManager(private val context: Context) {
             notificationManager.activeNotifications.any { sbn ->
                 sbn.id == LIVE_UPDATE_NOTIFICATION_ID
             }
-        }.getOrDefault(true)
+        }.getOrDefault(false)
     }
 
     private fun querySystemPromotedOngoingFlag(): Boolean {
@@ -313,7 +318,7 @@ class LiveUpdateManager(private val context: Context) {
      * If the live session has already reached or passed its end time, immediately cancels the
      * notification, clears local state, and restores DND if enabled by the app.
      */
-    fun purgeExpiredNotificationIfNeeded(nowMillis: Long = System.currentTimeMillis()): Boolean {
+    fun purgeExpiredNotificationIfNeeded(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(syncLock) {
         val activeInMemoryExpired = _activeLiveActivity.value?.let { nowMillis >= it.endTimeMillis } == true
         val persistedEndMillis = lastPostedEndTimeMillis
         val persistedExpired = persistedEndMillis > 0L && nowMillis >= persistedEndMillis
@@ -340,8 +345,9 @@ class LiveUpdateManager(private val context: Context) {
         endTimeMillis: Long,
         accentColorArgb: Int,
         showLockscreenDetails: Boolean = false,
+        preferShortCapsuleText: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
-    ): LiveActivityItem {
+    ): LiveActivityItem = synchronized(syncLock) {
         val focusItem = LiveActivityItem(
             sourceType = LiveActivitySourceType.FOCUS,
             sourceId = FOCUS_SESSION_SOURCE_ID,
@@ -357,6 +363,7 @@ class LiveUpdateManager(private val context: Context) {
             showTeacher = false,
             showNotes = false,
             showLockscreenDetails = showLockscreenDetails,
+            preferShortCapsuleText = preferShortCapsuleText,
         )
         activeFocusItem = focusItem
         syncLiveActivity(
@@ -367,12 +374,20 @@ class LiveUpdateManager(private val context: Context) {
         return focusItem
     }
 
-    fun clearFocusLiveActivity() {
+    fun clearFocusLiveActivity() = synchronized(syncLock) {
         val wasFocus = activeFocusItem != null || _activeLiveActivity.value?.sourceType == LiveActivitySourceType.FOCUS
         activeFocusItem = null
         if (wasFocus) {
             cancelLiveUpdate()
         }
+    }
+
+    private fun shouldUseShortCriticalText(item: LiveActivityItem, nowMillis: Long): Boolean {
+        if (!item.preferShortCapsuleText) return false
+        if (item.isTest) return true
+        val targetMillis = if (item.isInProgress(nowMillis)) item.endTimeMillis else item.startTimeMillis
+        val remainingMillis = (targetMillis - nowMillis).coerceAtLeast(0L)
+        return remainingMillis > 60_000L
     }
 
     /**
@@ -384,7 +399,7 @@ class LiveUpdateManager(private val context: Context) {
         candidates: List<LiveActivityItem>,
         nowMillis: Long = System.currentTimeMillis(),
         forceAlert: Boolean = false,
-    ): LiveActivityItem? {
+    ): LiveActivityItem? = synchronized(syncLock) {
         ensureNotificationChannel()
         purgeExpiredNotificationIfNeeded(nowMillis)
 
@@ -427,10 +442,22 @@ class LiveUpdateManager(private val context: Context) {
         val stageBucket = resolveStageBucket(activeItem, nowMillis)
         val stageIconBucket = stageBucket.name
         val targetMillis = if (isInProgress) activeItem.endTimeMillis else activeItem.startTimeMillis
-        val progressBucket = activeItem.progressPermille(nowMillis) / 50
+        val progressStep = if (activeItem.sourceType == LiveActivitySourceType.FOCUS ||
+            activeItem.durationMillis <= 45 * 60_000L
+        ) {
+            20 // 2% increments (50 buckets) for smoother focus & short-session bars
+        } else {
+            50 // 5% increments (20 buckets) for longer classes
+        }
+        val progressBucket = activeItem.progressPermille(nowMillis) / progressStep
         val dndActive = isDoNotDisturbActive()
         val colorKey = activeItem.accentColorArgb ?: 0
-        val displayMetaKey = "${activeItem.showLocation}:${activeItem.showTeacher}:${activeItem.showNotes}:${activeItem.showLockscreenDetails}:${activeItem.title}:${activeItem.isBreakPhase}"
+        val shortCapsuleSig = if (shouldUseShortCriticalText(activeItem, nowMillis)) {
+            activeItem.capsuleChipText(nowMillis)
+        } else {
+            ""
+        }
+        val displayMetaKey = "${activeItem.showLocation}:${activeItem.showTeacher}:${activeItem.showNotes}:${activeItem.showLockscreenDetails}:${activeItem.preferShortCapsuleText}:$shortCapsuleSig:${activeItem.title}:${activeItem.isBreakPhase}"
         val postSignature = "${activeItem.uniqueKey}|$isInProgress|$stageIconBucket|$targetMillis|$dndActive|$progressBucket|$colorKey|$displayMetaKey"
 
         val isSameItem = currentlyPostedKey == activeItem.uniqueKey
@@ -467,7 +494,12 @@ class LiveUpdateManager(private val context: Context) {
             }.getOrNull()
         }
 
-        val shouldRebuildCapsule = phaseChanged || targetChanged || (!isSameItem && isCurrentlyActiveInSystem)
+        // Only cancel first when switching between different items; overwrite the same uniqueKey
+        // in-place via notify() so cross-phase transitions and snoozes do not flash the capsule.
+        val shouldRebuildCapsule = shouldCancelBeforeRepost(
+            isSameItem = isSameItem,
+            isCurrentlyActiveInSystem = isCurrentlyActiveInSystem,
+        )
 
         currentlyPostedKey = activeItem.uniqueKey
         currentlyPostedSourceId = activeItem.sourceId
@@ -505,7 +537,7 @@ class LiveUpdateManager(private val context: Context) {
         }
     }
 
-    fun cancelLiveUpdate() {
+    fun cancelLiveUpdate() = synchronized(syncLock) {
         notificationManager.cancel(LIVE_UPDATE_NOTIFICATION_ID)
         currentlyPostedKey = null
         currentlyPostedSourceId = null
@@ -586,11 +618,23 @@ class LiveUpdateManager(private val context: Context) {
                 }
             }
 
-        val toggleDndAction = Notification.Action.Builder(
-            Icon.createWithResource(context, R.drawable.ic_action_dnd),
-            context.getString(R.string.action_toggle_dnd),
-            createActionPendingIntent(LiveUpdateActionReceiver.ACTION_TOGGLE_DND, item, 104),
-        ).build()
+        val usePrepSnoozeAction = !isInProgress &&
+            !item.isTest &&
+            item.sourceType != LiveActivitySourceType.FOCUS
+
+        val primaryAction = if (usePrepSnoozeAction) {
+            Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_action_snooze),
+                context.getString(R.string.action_snooze_10m_short),
+                createActionPendingIntent(LiveUpdateActionReceiver.ACTION_SNOOZE_10M, item, 102),
+            ).build()
+        } else {
+            Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_action_dnd),
+                context.getString(R.string.action_toggle_dnd),
+                createActionPendingIntent(LiveUpdateActionReceiver.ACTION_TOGGLE_DND, item, 104),
+            ).build()
+        }
 
         val endNowAction = Notification.Action.Builder(
             Icon.createWithResource(context, R.drawable.ic_action_end_now),
@@ -610,10 +654,9 @@ class LiveUpdateManager(private val context: Context) {
             Notification.VISIBILITY_PRIVATE
         }
 
-        // Do NOT call setShortCriticalText() during countdowns: leaving it unset allows SystemUI
-        // to drive the status bar Fluid Cloud capsule directly from the native Chronometer timer.
-        // setTimeoutAfter() guarantees NotificationManagerService forcibly dismisses the notification
-        // the instant the session ends even if the app process is frozen in the background.
+        // Leave setShortCriticalText unset by default so SystemUI renders native Chronometer ticks.
+        // Only supply shortCriticalText when user enables preferShortCapsuleText (and hand back
+        // the final <= 60s sprint to Chronometer on real sessions).
         return Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(smallIconRes)
             .setLargeIcon(badgeBitmap)
@@ -627,6 +670,9 @@ class LiveUpdateManager(private val context: Context) {
             .setCategory(Notification.CATEGORY_EVENT)
             .setVisibility(visibility)
             .apply {
+                if (shouldUseShortCriticalText(item, nowMillis)) {
+                    setShortCriticalText(item.capsuleChipText(nowMillis))
+                }
                 if (!item.showLockscreenDetails) {
                     setPublicVersion(
                         buildRedactedPublicNotification(
@@ -651,7 +697,7 @@ class LiveUpdateManager(private val context: Context) {
             .setChronometerCountDown(true)
             .setTimeoutAfter(remainingEndMillis)
             .addExtras(promotedExtras)
-            .addAction(toggleDndAction)
+            .addAction(primaryAction)
             .addAction(endNowAction)
             .build()
     }
@@ -699,6 +745,10 @@ class LiveUpdateManager(private val context: Context) {
             NotificationCompat.VISIBILITY_PRIVATE
         }
 
+        val usePrepSnoozeAction = !isInProgress &&
+            !item.isTest &&
+            item.sourceType != LiveActivitySourceType.FOCUS
+
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(smallIconRes)
             .setLargeIcon(badgeBitmap)
@@ -708,7 +758,6 @@ class LiveUpdateManager(private val context: Context) {
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(silentUpdate)
-            .setRequestPromotedOngoing(true)
             .setProgress(1000, progressPermille, false)
             .setWhen(targetMillis)
             .setShowWhen(true)
@@ -737,11 +786,21 @@ class LiveUpdateManager(private val context: Context) {
             .setDeleteIntent(
                 createActionPendingIntent(LiveUpdateActionReceiver.ACTION_DISMISSED, item, 103),
             )
-            .addAction(
-                R.drawable.ic_action_dnd,
-                context.getString(R.string.action_toggle_dnd),
-                createActionPendingIntent(LiveUpdateActionReceiver.ACTION_TOGGLE_DND, item, 104),
-            )
+            .apply {
+                if (usePrepSnoozeAction) {
+                    addAction(
+                        R.drawable.ic_action_snooze,
+                        context.getString(R.string.action_snooze_10m_short),
+                        createActionPendingIntent(LiveUpdateActionReceiver.ACTION_SNOOZE_10M, item, 102),
+                    )
+                } else {
+                    addAction(
+                        R.drawable.ic_action_dnd,
+                        context.getString(R.string.action_toggle_dnd),
+                        createActionPendingIntent(LiveUpdateActionReceiver.ACTION_TOGGLE_DND, item, 104),
+                    )
+                }
+            }
             .addAction(
                 R.drawable.ic_action_end_now,
                 context.getString(R.string.action_end_now),
@@ -922,10 +981,31 @@ class LiveUpdateManager(private val context: Context) {
             }
         }
 
+        internal fun shouldCancelBeforeRepost(
+            isSameItem: Boolean,
+            isCurrentlyActiveInSystem: Boolean,
+        ): Boolean = !isSameItem && isCurrentlyActiveInSystem
+
+        private val badgeBitmapCache = object : LruCache<String, Bitmap>(8) {}
+
         internal fun buildSubjectBadgeBitmap(
             item: LiveActivityItem,
             accentColorArgb: Int,
         ): Bitmap {
+            val initial = item.title
+                .trim()
+                .firstOrNull { !it.isWhitespace() }
+                ?.uppercaseChar()
+                ?.toString()
+                ?: "微"
+            val cacheKey = "$initial:$accentColorArgb"
+            synchronized(badgeBitmapCache) {
+                val cached = badgeBitmapCache.get(cacheKey)
+                if (cached != null && !cached.isRecycled) {
+                    return cached
+                }
+            }
+
             val size = SUBJECT_BADGE_SIZE_PX
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
@@ -947,13 +1027,6 @@ class LiveUpdateManager(private val context: Context) {
             val radius = size * 0.26f
             canvas.drawRoundRect(rect, radius, radius, bgPaint)
 
-            val initial = item.title
-                .trim()
-                .firstOrNull { !it.isWhitespace() }
-                ?.uppercaseChar()
-                ?.toString()
-                ?: "微"
-
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 textAlign = Paint.Align.CENTER
@@ -963,6 +1036,9 @@ class LiveUpdateManager(private val context: Context) {
             val fm = textPaint.fontMetrics
             val baseline = (size / 2f) - ((fm.ascent + fm.descent) / 2f)
             canvas.drawText(initial, size / 2f, baseline, textPaint)
+            synchronized(badgeBitmapCache) {
+                badgeBitmapCache.put(cacheKey, bitmap)
+            }
             return bitmap
         }
 

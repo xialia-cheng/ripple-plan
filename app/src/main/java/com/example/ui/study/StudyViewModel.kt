@@ -9,6 +9,7 @@ import com.example.data.DndLevel
 import com.example.data.StudyTaskEntity
 import com.example.data.TimetableRepository
 import com.example.data.UserPreferencesRepository
+import com.example.notification.LiveActivitySourceType
 import com.example.notification.LiveUpdateCoordinator
 import com.example.notification.LiveUpdateManager
 import kotlinx.coroutines.Job
@@ -61,6 +62,7 @@ class StudyViewModel(
     private val preferencesRepository: UserPreferencesRepository,
     private val liveUpdateManager: LiveUpdateManager? = null,
     private val liveUpdateCoordinator: LiveUpdateCoordinator? = null,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val _presetMinutes = MutableStateFlow(25)
@@ -75,6 +77,11 @@ class StudyViewModel(
     val toastMessage: StateFlow<String?> = _toastMessage
 
     private var timerJob: Job? = null
+    private var focusEndTimeMillis: Long = 0L
+    @Volatile
+    private var focusLinkedToNotification: Boolean = false
+    @Volatile
+    private var preferShortCapsuleText: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -84,8 +91,32 @@ class StudyViewModel(
             _activeLabel.value = saved.focusCustomEventName.ifBlank { "专注学习" }
             _linkFluidCloud.value = saved.focusLinkFluidCloud
             _linkDnd.value = saved.focusLinkDnd
+            preferShortCapsuleText = saved.fluidCloudShortCapsuleText
             if (!_isRunning.value) {
                 _remainingSeconds.value = _presetMinutes.value * 60
+            }
+            preferencesRepository.settings.collect { latest ->
+                preferShortCapsuleText = latest.fluidCloudShortCapsuleText
+            }
+        }
+        liveUpdateManager?.let { manager ->
+            viewModelScope.launch {
+                manager.activeLiveActivity.collect { activeItem ->
+                    if (_isRunning.value &&
+                        focusLinkedToNotification &&
+                        activeItem?.sourceType != LiveActivitySourceType.FOCUS
+                    ) {
+                        focusLinkedToNotification = false
+                        focusEndTimeMillis = 0L
+                        timerJob?.cancel()
+                        _isRunning.value = false
+                        _remainingSeconds.value = when (_phase.value) {
+                            FocusPhase.FOCUS -> _presetMinutes.value * 60
+                            FocusPhase.BREAK -> _breakMinutes.value.coerceAtLeast(1) * 60
+                        }
+                        _toastMessage.value = "已在通知栏结束本次专注计时"
+                    }
+                }
             }
         }
     }
@@ -185,9 +216,18 @@ class StudyViewModel(
         persistFocusSettings()
         if (_isRunning.value) {
             if (enabled) {
-                val now = System.currentTimeMillis()
-                postFocusFluidCloud(now, now + _remainingSeconds.value * 1_000L)
+                val now = clockMillis()
+                val endMillis = if (focusEndTimeMillis > now) {
+                    focusEndTimeMillis
+                } else {
+                    now + _remainingSeconds.value * 1_000L
+                }
+                focusEndTimeMillis = endMillis
+                postFocusFluidCloud(now, endMillis)
+                focusLinkedToNotification =
+                    liveUpdateManager?.activeLiveActivity?.value?.sourceType == LiveActivitySourceType.FOCUS
             } else {
+                focusLinkedToNotification = false
                 clearFocusFluidCloudAndRestore()
             }
         }
@@ -255,11 +295,15 @@ class StudyViewModel(
         }
         _isRunning.value = true
 
-        val startMillis = System.currentTimeMillis()
+        val startMillis = clockMillis()
         val endMillis = startMillis + _remainingSeconds.value * 1_000L
+        focusEndTimeMillis = endMillis
+        focusLinkedToNotification = false
 
         if (_linkFluidCloud.value) {
             postFocusFluidCloud(startMillis, endMillis)
+            focusLinkedToNotification =
+                liveUpdateManager?.activeLiveActivity?.value?.sourceType == LiveActivitySourceType.FOCUS
         }
         if (_linkDnd.value && currentPhase == FocusPhase.FOCUS) {
             val enabled = liveUpdateManager?.enableDndForSession() ?: false
@@ -270,11 +314,18 @@ class StudyViewModel(
 
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
-            while (isActive && _remainingSeconds.value > 0) {
-                delay(1_000L)
-                _remainingSeconds.value = (_remainingSeconds.value - 1).coerceAtLeast(0)
+            while (isActive) {
+                val leftMillis = focusEndTimeMillis - clockMillis()
+                val leftSecs = if (leftMillis <= 0L) 0 else ((leftMillis + 999L) / 1_000L).toInt()
+                if (_remainingSeconds.value != leftSecs) {
+                    _remainingSeconds.value = leftSecs
+                }
+                if (leftSecs <= 0) break
+                delay(leftMillis.coerceAtMost(250L).coerceAtLeast(50L))
             }
             if (_remainingSeconds.value == 0) {
+                focusLinkedToNotification = false
+                focusEndTimeMillis = 0L
                 _isRunning.value = false
                 clearFocusFluidCloudAndRestore()
                 liveUpdateManager?.restoreDndIfEnabledByApp()
@@ -300,6 +351,12 @@ class StudyViewModel(
     }
 
     private fun pauseTimer() {
+        if (focusEndTimeMillis > 0L) {
+            val leftMillis = focusEndTimeMillis - clockMillis()
+            _remainingSeconds.value = if (leftMillis <= 0L) 0 else ((leftMillis + 999L) / 1_000L).toInt()
+        }
+        focusLinkedToNotification = false
+        focusEndTimeMillis = 0L
         timerJob?.cancel()
         _isRunning.value = false
         clearFocusFluidCloudAndRestore()
@@ -307,6 +364,8 @@ class StudyViewModel(
     }
 
     fun resetTimer() {
+        focusLinkedToNotification = false
+        focusEndTimeMillis = 0L
         timerJob?.cancel()
         _isRunning.value = false
         clearFocusFluidCloudAndRestore()
@@ -331,6 +390,7 @@ class StudyViewModel(
             startTimeMillis = startMillis,
             endTimeMillis = endMillis,
             accentColorArgb = accent,
+            preferShortCapsuleText = preferShortCapsuleText,
             nowMillis = startMillis,
         )
     }

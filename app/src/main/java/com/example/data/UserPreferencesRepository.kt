@@ -132,6 +132,7 @@ data class AppSettings(
     val fluidCloudShowTeacher: Boolean = true,
     val fluidCloudShowNotes: Boolean = false,
     val fluidCloudLockscreenDetails: Boolean = false,
+    val fluidCloudShortCapsuleText: Boolean = false,
     val morningExerciseCheckedDate: String = "",
     val totalFocusMinutes: Int = 0,
     val focusDurationMinutes: Int = 25,
@@ -213,6 +214,7 @@ class UserPreferencesRepository(private val context: Context) {
         val FLUID_CLOUD_SHOW_TEACHER = booleanPreferencesKey("fluid_cloud_show_teacher")
         val FLUID_CLOUD_SHOW_NOTES = booleanPreferencesKey("fluid_cloud_show_notes")
         val FLUID_CLOUD_LOCKSCREEN_DETAILS = booleanPreferencesKey("fluid_cloud_lockscreen_details")
+        val FLUID_CLOUD_SHORT_CAPSULE_TEXT = booleanPreferencesKey("fluid_cloud_short_capsule_text")
         val MORNING_EXERCISE_CHECKED_DATE = stringPreferencesKey("morning_exercise_checked_date")
         val TOTAL_FOCUS_MINUTES = intPreferencesKey("total_focus_minutes")
         val FOCUS_DURATION_MINUTES = intPreferencesKey("focus_duration_minutes")
@@ -287,6 +289,7 @@ class UserPreferencesRepository(private val context: Context) {
             fluidCloudShowTeacher = prefs[Keys.FLUID_CLOUD_SHOW_TEACHER] ?: true,
             fluidCloudShowNotes = prefs[Keys.FLUID_CLOUD_SHOW_NOTES] ?: false,
             fluidCloudLockscreenDetails = prefs[Keys.FLUID_CLOUD_LOCKSCREEN_DETAILS] ?: false,
+            fluidCloudShortCapsuleText = prefs[Keys.FLUID_CLOUD_SHORT_CAPSULE_TEXT] ?: false,
             morningExerciseCheckedDate = prefs[Keys.MORNING_EXERCISE_CHECKED_DATE] ?: "",
             totalFocusMinutes = prefs[Keys.TOTAL_FOCUS_MINUTES] ?: 0,
             focusDurationMinutes = (prefs[Keys.FOCUS_DURATION_MINUTES] ?: 25).coerceIn(1, 180),
@@ -415,6 +418,14 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setFluidCloudLockscreenDetails(enabled: Boolean) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[Keys.FLUID_CLOUD_LOCKSCREEN_DETAILS] = enabled
+        }
+    }
+
+    suspend fun setFluidCloudShortCapsuleText(enabled: Boolean) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            context.userPreferencesDataStore.edit { prefs ->
+                prefs[Keys.FLUID_CLOUD_SHORT_CAPSULE_TEXT] = enabled
+            }
         }
     }
 

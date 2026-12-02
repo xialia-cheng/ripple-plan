@@ -1083,6 +1083,7 @@ fun TimetableScreen(
                 viewModel.setFluidCloudDisplayOptions(loc, teacher, notes)
             },
             onSetFluidCloudLockscreenDetails = { viewModel.setFluidCloudLockscreenDetails(it) },
+            onSetFluidCloudShortCapsuleText = { viewModel.setFluidCloudShortCapsuleText(it) },
             onSetThemeMode = { viewModel.setThemeMode(it) },
             onSetUseDynamicColor = { viewModel.setUseDynamicColor(it) },
             onSetCompactMode = { viewModel.setCompactMode(it) },

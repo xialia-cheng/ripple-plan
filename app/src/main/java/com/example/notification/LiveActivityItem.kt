@@ -31,6 +31,7 @@ data class LiveActivityItem(
     val showTeacher: Boolean = true,
     val showNotes: Boolean = false,
     val showLockscreenDetails: Boolean = false,
+    val preferShortCapsuleText: Boolean = false,
 ) {
     val reminderTriggerMillis: Long
         get() = startTimeMillis - reminderMinutesBefore * 60_000L
@@ -78,14 +79,16 @@ data class LiveActivityItem(
         val remainingMillis = (targetMillis - nowMillis).coerceAtLeast(0L)
         val compactTime = formatCompactChipDuration(remainingMillis)
 
-        if (sourceType == LiveActivitySourceType.COURSE) {
-            val shortName = shortCapsuleName()
-            if (shortName.isNotEmpty()) {
-                val spaced = "$shortName $compactTime"
-                if (spaced.length <= MAX_CAPSULE_TEXT_CHARS) return spaced
-                val tight = "$shortName$compactTime"
-                if (tight.length <= MAX_CAPSULE_TEXT_CHARS) return tight
-            }
+        val shortName = when (sourceType) {
+            LiveActivitySourceType.COURSE -> shortCapsuleName()
+            LiveActivitySourceType.FOCUS -> if (isBreakPhase) "休息" else shortCapsuleName().ifEmpty { "专注" }
+            LiveActivitySourceType.SCHEDULE -> shortCapsuleName()
+        }
+        if (shortName.isNotEmpty()) {
+            val spaced = "$shortName $compactTime"
+            if (spaced.length <= MAX_CAPSULE_TEXT_CHARS) return spaced
+            val tight = "$shortName$compactTime"
+            if (tight.length <= MAX_CAPSULE_TEXT_CHARS) return tight
         }
         return DateTimeUtils.formatCapsuleShortText(remainingMillis, isInProgress)
             .take(MAX_CAPSULE_TEXT_CHARS)
@@ -197,6 +200,17 @@ data class LiveActivityItem(
         private const val REQUEST_DAY_STEP = 2_000_000
         private const val REQUEST_ITEM_STRIDE = 16
         private const val REQUEST_ITEM_ID_MASK = 0xFFFF
+
+        fun resolveCourseWindowMillis(
+            rawStartMillis: Long,
+            rawEndMillis: Long,
+            snoozeMinutes: Int,
+        ): Pair<Long, Long> {
+            val snoozeMs = snoozeMinutes.coerceAtLeast(0) * 60_000L
+            val startMillis = rawStartMillis + snoozeMs
+            val endMillis = (rawEndMillis + snoozeMs).coerceAtLeast(startMillis + 60_000L)
+            return startMillis to endMillis
+        }
 
         fun requestKeyFor(
             sourceType: LiveActivitySourceType,

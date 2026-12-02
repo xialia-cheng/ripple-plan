@@ -241,7 +241,12 @@ private fun HeroActiveCard(
     val targetMillis = if (isInProgress) schedule.endTimeMillis else schedule.startTimeMillis
     val remainingMillis = (targetMillis - nowMillis).coerceAtLeast(0L)
     val countdownDigital = DateTimeUtils.formatCountdownDigital(remainingMillis)
-    val progressTarget = schedule.uiProgressFraction(nowMillis)
+    val hasSegmentedLead = isLiveActive && schedule.reminderMinutesBefore > 0
+    val progressTarget = if (hasSegmentedLead) {
+        (schedule.liveProgressPermille(nowMillis) / 1000f).coerceIn(0f, 1f)
+    } else {
+        schedule.uiProgressFraction(nowMillis)
+    }
     val animatedProgressState = animateFloatAsState(
         targetValue = progressTarget,
         animationSpec = FlowMotion.standardSpring(),
@@ -491,12 +496,15 @@ private fun HeroActiveCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                FlowLinearProgressBar(
+                FlowSegmentedLiveProgressBar(
                     progress = { animatedProgressState.value.coerceIn(0.03f, 1f) },
                     modifier = Modifier
                         .weight(1f)
                         .height(8.dp),
-                    color = accentColor,
+                    hasLeadPrepSegment = hasSegmentedLead,
+                    prepColor = flowColors.upcomingAccent,
+                    activeColor = if (isInProgress) accentColor else flowColors.liveAccent,
+                    dividerColor = colorScheme.surface,
                 )
                 Text(
                     text = "${(progressTarget * 100).toInt()}%",

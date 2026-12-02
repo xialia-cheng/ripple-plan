@@ -40,6 +40,7 @@ import com.example.data.CourseColorPalette
 import com.example.data.DateTimeUtils
 import com.example.data.ScheduleDatabase
 import com.example.data.UserPreferencesRepository
+import com.example.notification.LiveActivityItem
 import com.example.notification.LiveActivitySourceType
 import com.example.notification.LiveUpdateManager
 import kotlinx.coroutines.Dispatchers
@@ -142,11 +143,13 @@ class FlowGlanceWidget : GlanceAppWidget() {
                 if (state?.isCompleted == true) return@forEach
                 val startSlot = sectionTimes[course.startSection] ?: return@forEach
                 val endSlot = sectionTimes[course.endSection] ?: startSlot
-                val snoozeMs = (state?.snoozeMinutes ?: 0) * 60_000L
                 val rawStart = DateTimeUtils.combineDateAndTime(dayStart, startSlot.startHour, startSlot.startMinute)
                 val rawEnd = DateTimeUtils.combineDateAndTime(dayStart, endSlot.endHour, endSlot.endMinute)
-                val startMs = if (nowMillis >= rawStart) rawStart else rawStart + snoozeMs
-                val endMs = (rawEnd + snoozeMs).coerceAtLeast(startMs + 60_000L)
+                val (startMs, endMs) = LiveActivityItem.resolveCourseWindowMillis(
+                    rawStartMillis = rawStart,
+                    rawEndMillis = rawEnd,
+                    snoozeMinutes = state?.snoozeMinutes ?: 0,
+                )
                 if (endMs <= nowMillis) return@forEach
 
                 candidates.add(

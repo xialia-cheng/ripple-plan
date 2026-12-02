@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -521,6 +525,93 @@ fun FlowLinearProgressBar(
             trackColor = trackColor,
             strokeCap = strokeCap,
             gapSize = 0.dp,
+        )
+    }
+}
+
+/**
+ * Draw-phase two-stage Material 3 Live Update progress track matching Android 16 ProgressStyle:
+ * - When [hasLeadPrepSegment] is true: 0..30% represents prep/lead stage and 30%..100% represents
+ *   the active session with a crisp stage divider at 30%.
+ * - Reads [progress] inside Canvas draw scope to stay free of frame recompositions.
+ */
+@Composable
+fun FlowSegmentedLiveProgressBar(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    hasLeadPrepSegment: Boolean = false,
+    prepColor: Color = MaterialTheme.colorScheme.tertiary,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    prepTrackColor: Color = flowProgressTrackColor(prepColor),
+    activeTrackColor: Color = flowProgressTrackColor(activeColor),
+    dividerColor: Color = MaterialTheme.colorScheme.surface,
+) {
+    if (!hasLeadPrepSegment) {
+        FlowLinearProgressBar(
+            progress = progress,
+            modifier = modifier,
+            color = activeColor,
+            trackColor = activeTrackColor,
+        )
+        return
+    }
+    Canvas(modifier = modifier.fillMaxWidth()) {
+        val barWidth = size.width
+        val barHeight = size.height
+        if (barWidth <= 0f || barHeight <= 0f) return@Canvas
+
+        val current = progress().coerceIn(0f, 1f)
+        val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
+        val splitX = barWidth * 0.30f
+        val gap = (barHeight * 0.45f).coerceIn(1.5.dp.toPx(), 3.dp.toPx())
+        val halfGap = gap / 2f
+        val prepRight = (splitX - halfGap).coerceAtLeast(0f)
+        val activeLeft = (splitX + halfGap).coerceAtMost(barWidth)
+
+        if (prepRight > 0f) {
+            drawRoundRect(
+                color = prepTrackColor,
+                topLeft = Offset.Zero,
+                size = Size(prepRight, barHeight),
+                cornerRadius = corner,
+            )
+            val prepFraction = (current / 0.30f).coerceIn(0f, 1f)
+            val prepFillWidth = prepRight * prepFraction
+            if (prepFillWidth > 0f) {
+                drawRoundRect(
+                    color = prepColor,
+                    topLeft = Offset.Zero,
+                    size = Size(prepFillWidth, barHeight),
+                    cornerRadius = corner,
+                )
+            }
+        }
+
+        val activeTrackWidth = (barWidth - activeLeft).coerceAtLeast(0f)
+        if (activeTrackWidth > 0f) {
+            drawRoundRect(
+                color = activeTrackColor,
+                topLeft = Offset(activeLeft, 0f),
+                size = Size(activeTrackWidth, barHeight),
+                cornerRadius = corner,
+            )
+            val activeFraction = ((current - 0.30f) / 0.70f).coerceIn(0f, 1f)
+            val activeFillWidth = activeTrackWidth * activeFraction
+            if (activeFillWidth > 0f) {
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(activeLeft, 0f),
+                    size = Size(activeFillWidth, barHeight),
+                    cornerRadius = corner,
+                )
+            }
+        }
+
+        drawLine(
+            color = dividerColor.copy(alpha = 0.65f),
+            start = Offset(splitX, 0f),
+            end = Offset(splitX, barHeight),
+            strokeWidth = 1.dp.toPx(),
         )
     }
 }
