@@ -31,6 +31,7 @@ class AppContainer(application: Application) {
         alarmScheduler = alarmScheduler,
         liveUpdateManager = liveUpdateManager,
         onWidgetRefresh = { force -> FlowWidgetUpdater.requestUpdate(application, force = force) },
+        onGuardRefresh = { ScheduleGuardService.refreshIfRunning(application) },
     )
 
     val scheduleRepository: ScheduleRepository = ScheduleRepository(

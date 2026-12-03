@@ -212,4 +212,64 @@ class FluidCloudUiTransitionTest {
         composeTestRule.onNodeWithTag("hero_live_card").assertIsDisplayed()
         composeTestRule.onNodeWithText("20%").assertIsDisplayed()
     }
+
+    @Test
+    fun `fluid cloud capsule banner updates title location visibility and time window in place`() {
+        ApplicationProvider.getApplicationContext<ScheduleApp>()
+        val baseStart = 1_700_000_600_000L
+        val baseEnd = baseStart + 45 * 60_000L
+        val initialItem = LiveActivityItem(
+            sourceType = LiveActivitySourceType.COURSE,
+            sourceId = 202L,
+            dateKey = "2026-12-02",
+            title = "计算机网络",
+            location = "教A-301",
+            startTimeMillis = baseStart,
+            endTimeMillis = baseEnd,
+            reminderMinutesBefore = 15,
+            showLocation = true,
+        )
+        val permissionStatus = LiveUpdatePermissionStatus(
+            hasPostNotifications = true,
+            canPostPromotedNotifications = true,
+            canScheduleExactAlarms = true,
+            isAndroid16OrAbove = true,
+        )
+
+        var itemState by mutableStateOf(initialItem)
+        val nowState = baseStart + 5 * 60_000L
+
+        composeTestRule.setContent {
+            FlowScheduleTheme {
+                FluidCloudCapsuleBanner(
+                    item = itemState,
+                    permissionStatus = permissionStatus,
+                    nowMillis = nowState,
+                    onOpenPermissions = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("计算机网络").assertIsDisplayed()
+        composeTestRule.onNodeWithText("教A-301").assertIsDisplayed()
+
+        composeTestRule.runOnUiThread {
+            itemState = initialItem.copy(
+                title = "计算机网络（实验）",
+                location = "流-515实",
+                endTimeMillis = baseEnd + 30 * 60_000L,
+            )
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("计算机网络（实验）").assertIsDisplayed()
+        composeTestRule.onNodeWithText("流-515实").assertIsDisplayed()
+
+        composeTestRule.runOnUiThread {
+            itemState = itemState.copy(showLocation = false)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("计算机网络（实验）").assertIsDisplayed()
+        composeTestRule.onNodeWithText("流-515实").assertDoesNotExist()
+    }
 }

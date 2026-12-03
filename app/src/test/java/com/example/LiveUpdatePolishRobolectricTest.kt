@@ -18,14 +18,19 @@ import com.example.data.DateTimeUtils
 import com.example.data.RepeatRule
 import com.example.data.ScheduleDatabase
 import com.example.data.ScheduleEntity
+import com.example.data.SectionTimeEntity
 import com.example.data.TimetableEntity
+import com.example.data.TimetableRepository
+import com.example.data.WeekStartDay
 import com.example.notification.LiveActivityItem
 import com.example.notification.LiveActivitySourceType
 import com.example.notification.LiveUpdateCoordinator
 import com.example.notification.LiveUpdateManager
 import com.example.notification.ScheduleAlarmReceiver
 import com.example.notification.ScheduleAlarmScheduler
+import com.example.notification.ScheduleGuardService
 import com.example.ui.study.StudyViewModel
+import org.robolectric.Robolectric
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -616,6 +621,377 @@ class LiveUpdatePolishRobolectricTest {
             uiCollector.cancel()
             app.container.liveUpdateManager.clearFocusLiveActivity()
             store.clear()
+        }
+    }
+
+    @Test
+    fun `editing live course metadata and non-target bounds reposts notification silently in place and updates StateFlow`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = context.applicationContext as Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        runBlocking { (app as? ScheduleApp)?.awaitInitialSync() }
+
+        val manager = LiveUpdateManager(context)
+        manager.ensureNotificationChannel()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+
+        // Pick a clean local wall-clock slot 10:00..12:00 (120m -> 5% bucket = 6m)
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 2, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        val end = start + 120 * 60_000L
+        val prepNow = start - 5 * 60_000L
+
+        val baseCourse = LiveActivityItem(
+            sourceType = LiveActivitySourceType.COURSE,
+            sourceId = 701L,
+            dateKey = DateTimeUtils.formatDateKey(start),
+            title = "计算机网络",
+            location = "教A-301",
+            teacher = "张老师",
+            notes = "带教材",
+            sectionLabel = "第1-2节",
+            startTimeMillis = start,
+            endTimeMillis = end,
+            reminderMinutesBefore = 15,
+            showLocation = true,
+            showTeacher = true,
+            showNotes = true,
+        )
+
+        try {
+            manager.syncLiveActivity(listOf(baseCourse), nowMillis = prepNow, forceAlert = true)
+            val initial = shadowNm.getNotification(LiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+            assertNotNull(initial)
+            assertEquals("计算机网络 @教A-301", initial.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+
+            // 1. Edit only classroom/location in prep -> must update notification in place silently + update StateFlow
+            val locEdited = baseCourse.copy(location = "流-515实")
+            manager.syncLiveActivity(listOf(locEdited), nowMillis = prepNow, forceAlert = false)
+            val afterLoc = shadowNm.getNotification(LiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+            assertEquals("计算机网络 @流-515实", afterLoc.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+            assertTrue((afterLoc.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+            assertTrue(afterLoc.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().contains("地点 流-515实"))
+            assertEquals("流-515实", manager.activeLiveActivity.value?.location)
+
+            // 2. Edit teacher, notes, and sectionLabel -> must update notification in place
+            val metaEdited = locEdited.copy(
+                teacher = "李教授",
+                notes = "带实验报告",
+                sectionLabel = "第1-3节",
+            )
+            manager.syncLiveActivity(listOf(metaEdited), nowMillis = prepNow, forceAlert = false)
+            val afterMeta = shadowNm.getNotification(LiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+            val metaSub = afterMeta.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+            val metaText = afterMeta.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            assertTrue((afterMeta.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+            assertTrue(metaSub.contains("第1-3节"))
+            assertTrue(metaText.contains("教师 李教授"))
+            assertTrue(metaText.contains("备注 带实验报告"))
+
+            // 3. Extend endTimeMillis during prep (targetMillis == startTimeMillis unchanged!) -> must update end clock & timeout
+            val extendedEnd = end + 45 * 60_000L
+            val endEdited = metaEdited.copy(endTimeMillis = extendedEnd)
+            manager.syncLiveActivity(listOf(endEdited), nowMillis = prepNow, forceAlert = false)
+            val afterPrepEnd = shadowNm.getNotification(LiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+            val expectedRange = DateTimeUtils.formatTimeRange(start, extendedEnd)
+            assertTrue(afterPrepEnd.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().contains(expectedRange))
+            assertEquals(extendedEnd, afterPrepEnd.extras.getLong(LiveUpdateManager.EXTRA_LIVE_END_TIME_MILLIS))
+            assertEquals(extendedEnd, manager.activeLiveActivity.value?.endTimeMillis)
+
+            // 4. Transition into active phase, then shift startTimeMillis by 1m inside the SAME 5% bucket -> must still update subText
+            val activeNow = start + 15 * 60_000L
+            manager.syncLiveActivity(listOf(endEdited), nowMillis = activeNow, forceAlert = false)
+            val shiftedStart = start + 60_000L
+            val startEdited = endEdited.copy(startTimeMillis = shiftedStart)
+            manager.syncLiveActivity(listOf(startEdited), nowMillis = activeNow, forceAlert = false)
+            val afterStartShift = shadowNm.getNotification(LiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+            val shiftedRange = DateTimeUtils.formatTimeRange(shiftedStart, extendedEnd)
+            assertTrue(afterStartShift.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().contains(shiftedRange))
+            assertEquals(shiftedStart, manager.activeLiveActivity.value?.startTimeMillis)
+
+            // 5. Changing reminderMinutesBefore toggles lead prep segment safely
+            val leadEdited = startEdited.copy(reminderMinutesBefore = 0)
+            manager.syncLiveActivity(listOf(leadEdited), nowMillis = activeNow, forceAlert = false)
+            assertEquals(0, manager.activeLiveActivity.value?.reminderMinutesBefore)
+            assertFalse(manager.activeLiveActivity.value!!.hasLeadPrepSegment())
+        } finally {
+            manager.cancelLiveUpdate()
+        }
+    }
+
+    @Test
+    fun `TimetableRepository edits and section time changes clear stale occurrence state while color change keeps it`() {
+        val app = ApplicationProvider.getApplicationContext<ScheduleApp>()
+        Shadows.shadowOf(app as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        runBlocking { app.awaitInitialSync() }
+
+        val cal = Calendar.getInstance().apply {
+            setTimeInMillis(System.currentTimeMillis())
+        }
+        val todayMidnight = DateTimeUtils.startOfDayMillis(cal.timeInMillis)
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        // Pick an active slot spanning `now` inside today [00:05 .. 23:55] safely regardless of time-of-day
+        val slotStartTotalMins = (minuteOfDay - 5).coerceIn(0, 23 * 60 + 10)
+        val slotEndTotalMins = (slotStartTotalMins + 45).coerceAtMost(23 * 60 + 55)
+        val afternoonStartTotalMins = (slotEndTotalMins + 30).coerceAtMost(23 * 60 + 30)
+        val afternoonEndTotalMins = (afternoonStartTotalMins + 20).coerceAtMost(23 * 60 + 58)
+
+        val dateKey = DateTimeUtils.formatDateKey(todayMidnight)
+        val isoDay = DateTimeUtils.isoDayOfWeek(todayMidnight)
+
+        val db = Room.inMemoryDatabaseBuilder(app, ScheduleDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val manager = LiveUpdateManager(app).apply { ensureNotificationChannel() }
+        val scheduler = ScheduleAlarmScheduler(app)
+        val coordinator = LiveUpdateCoordinator(
+            scheduleDao = db.scheduleDao(),
+            timetableDao = db.timetableDao(),
+            preferencesRepository = app.container.preferencesRepository,
+            alarmScheduler = scheduler,
+            liveUpdateManager = manager,
+        )
+        val repo = TimetableRepository(
+            timetableDao = db.timetableDao(),
+            scheduleDao = db.scheduleDao(),
+            alarmScheduler = scheduler,
+            liveUpdateCoordinator = coordinator,
+            database = db,
+            preferencesRepository = app.container.preferencesRepository,
+        )
+
+        try {
+            runBlocking {
+                app.container.preferencesRepository.setCourseReminderEnabled(true)
+                app.container.preferencesRepository.setCourseReminderLeadMinutes(15)
+                app.container.preferencesRepository.setFluidCloudDisplayOptions(
+                    showLocation = true,
+                    showTeacher = true,
+                    showNotes = false,
+                )
+
+                val semesterStart = DateTimeUtils.weekStartOfWeekMillis(todayMidnight, WeekStartDay.MONDAY)
+                val ttId = db.timetableDao().insertTimetable(
+                    TimetableEntity(
+                        name = "测试课表",
+                        semesterStartMondayMillis = semesterStart,
+                        totalWeeks = 20,
+                        isActive = true,
+                    ),
+                )
+                val times = listOf(
+                    SectionTimeEntity(ttId, 1, slotStartTotalMins / 60, slotStartTotalMins % 60, slotEndTotalMins / 60, slotEndTotalMins % 60),
+                    SectionTimeEntity(ttId, 2, slotStartTotalMins / 60, slotStartTotalMins % 60, slotEndTotalMins / 60, slotEndTotalMins % 60),
+                    SectionTimeEntity(ttId, 3, afternoonStartTotalMins / 60, afternoonStartTotalMins % 60, afternoonEndTotalMins / 60, afternoonEndTotalMins % 60),
+                )
+                db.timetableDao().replaceSectionTimes(ttId, times)
+
+                val course1Id = repo.saveCourse(
+                    CourseEntity(
+                        timetableId = ttId,
+                        name = "操作系统",
+                        location = "教A-301",
+                        dayOfWeek = isoDay,
+                        startSection = 1,
+                        endSection = 2,
+                    ),
+                )
+                val course2Id = repo.saveCourse(
+                    CourseEntity(
+                        timetableId = ttId,
+                        name = "软件工程",
+                        location = "教B-201",
+                        dayOfWeek = isoDay,
+                        startSection = 3,
+                        endSection = 3,
+                    ),
+                )
+                val course1 = db.timetableDao().getCourseById(course1Id)!!
+                val course2 = db.timetableDao().getCourseById(course2Id)!!
+
+                assertEquals("操作系统", manager.activeLiveActivity.value?.title)
+
+                // Dismiss course1 & complete course2 today
+                coordinator.handleDismissAction(LiveActivitySourceType.COURSE, course1Id, dateKey)
+                coordinator.handleCompleteAction(LiveActivitySourceType.COURSE, course2Id, dateKey)
+                assertNull(manager.activeLiveActivity.value)
+
+                // Pure color change keeps dismissed occurrence state intact
+                repo.updateCourseColor(course1, emptyList(), colorIndex = 3, customColorHex = "#10B981")
+                assertNull(manager.activeLiveActivity.value)
+                assertTrue(db.timetableDao().getCourseState(course1Id, dateKey)?.dismissedLiveUpdate == true)
+
+                // Editing course1 metadata/details clears its stale dismissed state and restores Fluid Cloud immediately
+                repo.saveCourse(course1.copy(location = "新教楼402"))
+                assertEquals("@新教楼402", manager.activeLiveActivity.value?.location)
+                assertNull(db.timetableDao().getCourseState(course1Id, dateKey))
+
+                // Snooze course1 by +10m, then edit section 1-2 bell time -> stale +10m must NOT stick onto new bell time
+                coordinator.handleSnooze10MinAction(LiveActivitySourceType.COURSE, course1Id, dateKey)
+                assertEquals(10, db.timetableDao().getCourseState(course1Id, dateKey)?.snoozeMinutes)
+
+                val shiftedStartMins = (slotStartTotalMins - 2).coerceAtLeast(0)
+                val shiftedEndMins = slotEndTotalMins
+                val expectedRawStart = DateTimeUtils.combineDateAndTime(todayMidnight, shiftedStartMins / 60, shiftedStartMins % 60)
+                repo.saveSectionTimes(
+                    timetableId = ttId,
+                    times = listOf(
+                        SectionTimeEntity(ttId, 1, shiftedStartMins / 60, shiftedStartMins % 60, shiftedEndMins / 60, shiftedEndMins % 60),
+                        SectionTimeEntity(ttId, 2, shiftedStartMins / 60, shiftedStartMins % 60, shiftedEndMins / 60, shiftedEndMins % 60),
+                        SectionTimeEntity(ttId, 3, afternoonStartTotalMins / 60, afternoonStartTotalMins % 60, afternoonEndTotalMins / 60, afternoonEndTotalMins % 60),
+                    ),
+                )
+                assertEquals(expectedRawStart, manager.activeLiveActivity.value?.startTimeMillis)
+                assertNull(db.timetableDao().getCourseState(course1Id, dateKey))
+                // Unchanged section 3 keeps completed state for course2
+                assertTrue(db.timetableDao().getCourseState(course2Id, dateKey)?.isCompleted == true)
+
+                // Moving a previously dismissed course to another day clears stale occurrence state
+                coordinator.handleDismissAction(LiveActivitySourceType.COURSE, course1Id, dateKey)
+                val otherDay = if (isoDay == 7) 1 else isoDay + 1
+                repo.moveCourseToDay(db.timetableDao().getCourseById(course1Id)!!, otherDay)
+                assertNull(db.timetableDao().getCourseState(course1Id, dateKey))
+            }
+        } finally {
+            manager.cancelLiveUpdate()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `ScheduleGuardService ACTION_REFRESH_GUARD updates persistent notification when upcoming course is edited`() {
+        val app = ApplicationProvider.getApplicationContext<ScheduleApp>()
+        Shadows.shadowOf(app as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        runBlocking { app.awaitInitialSync() }
+
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+
+        val cal = Calendar.getInstance()
+        val now = cal.timeInMillis
+        val todayMidnight = DateTimeUtils.startOfDayMillis(now)
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        // Schedule an upcoming course cleanly later today when clock allows, or currently active near end of day
+        val targetStartMins = if (minuteOfDay <= 23 * 60 + 20) minuteOfDay + 20 else minuteOfDay - 5
+        val targetEndMins = (targetStartMins + 30).coerceAtMost(23 * 60 + 58)
+        val isoDay = DateTimeUtils.isoDayOfWeek(todayMidnight)
+        val semesterStart = DateTimeUtils.weekStartOfWeekMillis(todayMidnight, WeekStartDay.MONDAY)
+
+        val db = ScheduleDatabase.getInstance(app)
+        var createdCourseId = 0L
+        var createdTtId = 0L
+        var previousActiveTimetable: TimetableEntity? = null
+        var previousSectionTimes: List<SectionTimeEntity> = emptyList()
+
+        val serviceController = Robolectric.buildService(ScheduleGuardService::class.java).create()
+        try {
+            runBlocking {
+                app.container.preferencesRepository.setBackgroundGuardEnabled(true)
+                app.container.preferencesRepository.setCourseReminderEnabled(true)
+
+                val existingActive = db.timetableDao().getActiveTimetable()
+                previousActiveTimetable = existingActive
+                val ttId = existingActive?.id ?: db.timetableDao().insertTimetable(
+                    TimetableEntity(
+                        name = "守护测试课表",
+                        semesterStartMondayMillis = semesterStart,
+                        totalWeeks = 20,
+                        isActive = true,
+                    ),
+                ).also { createdTtId = it }
+                if (existingActive != null) {
+                    previousSectionTimes = db.timetableDao().getSectionTimes(existingActive.id)
+                    if (existingActive.semesterStartMondayMillis != semesterStart) {
+                        db.timetableDao().updateTimetable(existingActive.copy(semesterStartMondayMillis = semesterStart))
+                    }
+                }
+                db.timetableDao().replaceSectionTimes(
+                    ttId,
+                    listOf(
+                        SectionTimeEntity(ttId, 1, targetStartMins / 60, targetStartMins % 60, targetEndMins / 60, targetEndMins % 60),
+                    ),
+                )
+                createdCourseId = db.timetableDao().insertCourse(
+                    CourseEntity(
+                        timetableId = ttId,
+                        name = "离散数学",
+                        dayOfWeek = isoDay,
+                        startSection = 1,
+                        endSection = 1,
+                    ),
+                )
+            }
+
+            serviceController.get().onStartCommand(
+                Intent(app, ScheduleGuardService::class.java).apply {
+                    action = ScheduleGuardService.ACTION_REFRESH_GUARD
+                },
+                0,
+                1,
+            )
+
+            val firstDeadline = System.currentTimeMillis() + 5_000L
+            var hasInitial = false
+            while (System.currentTimeMillis() < firstDeadline) {
+                val guardText = shadowNm.getNotification(ScheduleGuardService.GUARD_NOTIFICATION_ID)
+                    ?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                if (guardText.contains("离散数学")) {
+                    hasInitial = true
+                    break
+                }
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(25L)
+            }
+            assertTrue("Guard notification should display 离散数学 after ACTION_REFRESH_GUARD", hasInitial)
+
+            runBlocking {
+                val current = db.timetableDao().getCourseById(createdCourseId)!!
+                db.timetableDao().updateCourse(current.copy(name = "离散数学（实验班）"))
+            }
+
+            serviceController.get().onStartCommand(
+                Intent(app, ScheduleGuardService::class.java).apply {
+                    action = ScheduleGuardService.ACTION_REFRESH_GUARD
+                },
+                0,
+                2,
+            )
+
+            val secondDeadline = System.currentTimeMillis() + 5_000L
+            var updated = false
+            while (System.currentTimeMillis() < secondDeadline) {
+                val guardText = shadowNm.getNotification(ScheduleGuardService.GUARD_NOTIFICATION_ID)
+                    ?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                if (guardText.contains("离散数学（实验班）")) {
+                    updated = true
+                    break
+                }
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(25L)
+            }
+            assertTrue("Guard notification should immediately update to 离散数学（实验班）", updated)
+        } finally {
+            serviceController.destroy()
+            runBlocking {
+                if (createdCourseId != 0L) {
+                    db.timetableDao().deleteCourseById(createdCourseId)
+                }
+                previousActiveTimetable?.let { prev ->
+                    db.timetableDao().updateTimetable(prev)
+                    if (previousSectionTimes.isNotEmpty()) {
+                        db.timetableDao().replaceSectionTimes(prev.id, previousSectionTimes)
+                    }
+                }
+                if (createdTtId != 0L) {
+                    db.timetableDao().deleteTimetableById(createdTtId)
+                }
+                app.container.preferencesRepository.setBackgroundGuardEnabled(false)
+                app.container.liveUpdateManager.cancelLiveUpdate()
+            }
         }
     }
 }

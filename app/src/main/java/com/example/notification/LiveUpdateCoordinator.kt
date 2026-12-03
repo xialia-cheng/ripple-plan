@@ -27,6 +27,7 @@ class LiveUpdateCoordinator(
     private val alarmScheduler: ScheduleAlarmScheduler,
     private val liveUpdateManager: LiveUpdateManager,
     private val onWidgetRefresh: (suspend (Boolean) -> Unit)? = null,
+    private val onGuardRefresh: (() -> Unit)? = null,
 ) {
     private val syncMutex = Mutex()
 
@@ -208,7 +209,11 @@ class LiveUpdateCoordinator(
             alarmScheduler.scheduleDailyRolloverAlarm(nowMillis)
         }
 
-        onWidgetRefresh?.invoke(rescheduleAlarms || schedulesMutated)
+        val mutatingSync = rescheduleAlarms || schedulesMutated || forceAlert
+        onWidgetRefresh?.invoke(mutatingSync)
+        if (mutatingSync) {
+            onGuardRefresh?.invoke()
+        }
     }
 
     /**

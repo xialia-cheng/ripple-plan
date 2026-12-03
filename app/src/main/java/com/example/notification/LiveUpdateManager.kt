@@ -457,8 +457,34 @@ class LiveUpdateManager(private val context: Context) {
         } else {
             ""
         }
-        val displayMetaKey = "${activeItem.showLocation}:${activeItem.showTeacher}:${activeItem.showNotes}:${activeItem.showLockscreenDetails}:${activeItem.preferShortCapsuleText}:$shortCapsuleSig:${activeItem.title}:${activeItem.isBreakPhase}"
-        val postSignature = "${activeItem.uniqueKey}|$isInProgress|$stageIconBucket|$targetMillis|$dndActive|$progressBucket|$colorKey|$displayMetaKey"
+        val displayMetaKey = listOf(
+            activeItem.showLocation,
+            activeItem.showTeacher,
+            activeItem.showNotes,
+            activeItem.showLockscreenDetails,
+            activeItem.preferShortCapsuleText,
+            shortCapsuleSig,
+            activeItem.title,
+            activeItem.location,
+            activeItem.teacher,
+            activeItem.notes,
+            activeItem.sectionLabel,
+            activeItem.isBreakPhase,
+            activeItem.isTest,
+        ).joinToString("\u001F")
+        val postSignature = listOf(
+            activeItem.uniqueKey,
+            isInProgress,
+            stageIconBucket,
+            targetMillis,
+            activeItem.startTimeMillis,
+            activeItem.endTimeMillis,
+            activeItem.reminderMinutesBefore,
+            dndActive,
+            progressBucket,
+            colorKey,
+            displayMetaKey,
+        ).joinToString("|")
 
         val isSameItem = currentlyPostedKey == activeItem.uniqueKey
         val phaseChanged = isSameItem &&
@@ -470,7 +496,7 @@ class LiveUpdateManager(private val context: Context) {
         val isCurrentlyActiveInSystem = hasActiveLiveNotification()
 
         // Avoid redundant notify() calls that would interrupt SystemUI's native Chronometer ticker,
-        // but ALWAYS re-post when phase (prep -> active), targetMillis, or system presence changes.
+        // but ALWAYS re-post when phase (prep -> active), targetMillis, metadata, bounds, or system presence changes.
         if (!forceAlert &&
             !phaseChanged &&
             !targetChanged &&

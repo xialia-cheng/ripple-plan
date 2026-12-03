@@ -99,6 +99,18 @@ class TimetableRepository(
     }
 
     suspend fun updateTimetable(timetable: TimetableEntity) {
+        val previous = timetableDao.getAllTimetables().firstOrNull { it.id == timetable.id }
+        if (previous != null &&
+            (previous.semesterStartMondayMillis != timetable.semesterStartMondayMillis ||
+                previous.totalWeeks != timetable.totalWeeks)
+        ) {
+            timetableDao.getCoursesForTimetable(timetable.id).forEach { course ->
+                alarmScheduler.cancelAlarmsForCourse(course.id)
+            }
+            if (previous.semesterStartMondayMillis != timetable.semesterStartMondayMillis) {
+                timetableDao.deleteCourseStatesForTimetable(timetable.id)
+            }
+        }
         timetableDao.updateTimetable(timetable)
         liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
     }
@@ -110,6 +122,7 @@ class TimetableRepository(
             alarmScheduler.cancelAlarmsForCourse(course.id)
             alarmScheduler.cancelCustomReReminder(isCourse = true, itemId = course.id)
         }
+        timetableDao.deleteCourseStatesForTimetable(timetableId)
         timetableDao.deleteTimetableById(timetableId)
         val remaining = timetableDao.getAllTimetables()
         if (remaining.none { it.isActive } && remaining.isNotEmpty()) {
@@ -123,7 +136,16 @@ class TimetableRepository(
         val id = if (course.id == 0L) {
             timetableDao.insertCourse(course)
         } else {
+            val existing = timetableDao.getCourseById(course.id)
+            val onlyColorChanged = existing != null &&
+                existing.copy(
+                    colorIndex = course.colorIndex,
+                    customColorHex = course.customColorHex,
+                ) == course
             alarmScheduler.cancelAlarmsForCourse(course.id)
+            if (!onlyColorChanged) {
+                timetableDao.deleteCourseStatesForCourse(course.id)
+            }
             timetableDao.updateCourse(course)
             course.id
         }
@@ -133,6 +155,7 @@ class TimetableRepository(
 
     suspend fun moveCourseToDay(course: CourseEntity, targetDayOfWeek: Int) {
         alarmScheduler.cancelAlarmsForCourse(course.id)
+        timetableDao.deleteCourseStatesForCourse(course.id)
         timetableDao.updateCourse(course.copy(dayOfWeek = targetDayOfWeek.coerceIn(1, 7)))
         liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
     }
@@ -155,6 +178,23 @@ class TimetableRepository(
                     sibling.copy(colorIndex = colorIndex, customColorHex = normalizedHex),
                 )
             }
+        }
+        liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
+    }
+
+    suspend fun updateCourseColorsOnly(
+        courses: List<CourseEntity>,
+        colorIndex: Int,
+        customColorHex: String = "",
+    ) {
+        if (courses.isEmpty()) return
+        val normalizedHex = CourseColorPalette.parseHexColorOrNull(customColorHex)
+            ?.let { CourseColorPalette.formatHex(it) }
+            ?: ""
+        courses.forEach { sibling ->
+            timetableDao.updateCourse(
+                sibling.copy(colorIndex = colorIndex, customColorHex = normalizedHex),
+            )
         }
         liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
     }
@@ -186,6 +226,7 @@ class TimetableRepository(
     suspend fun deleteCourse(courseId: Long) {
         alarmScheduler.cancelAlarmsForCourse(courseId)
         alarmScheduler.cancelCustomReReminder(isCourse = true, itemId = courseId)
+        timetableDao.deleteCourseStatesForCourse(courseId)
         timetableDao.deleteCourseById(courseId)
         liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
     }
@@ -197,18 +238,27 @@ class TimetableRepository(
             alarmScheduler.cancelAlarmsForCourse(courseId)
             alarmScheduler.cancelCustomReReminder(isCourse = true, itemId = courseId)
         }
+        uniqueIds.chunked(500).forEach { chunk ->
+            timetableDao.deleteCourseStatesForCourseIds(chunk)
+        }
         timetableDao.deleteCoursesByIds(uniqueIds)
         liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
         return uniqueIds.size
     }
 
     suspend fun saveSectionTimes(timetableId: Long, times: List<SectionTimeEntity>) {
+        val existingTimes = timetableDao.getSectionTimes(timetableId)
+            .ifEmpty { CourseColorPalette.defaultSectionTimes(timetableId) }
+            .associateBy { it.sectionNumber }
         val normalized = BellScheduleGenerator.normalize(times, timetableId)
+        val changedSections = computeChangedSectionNumbers(existingTimes, normalized)
         timetableDao.replaceSectionTimes(timetableId, normalized)
+        val courses = timetableDao.getCoursesForTimetable(timetableId)
         // Cancel existing alarms for all courses in this timetable so stale bell times never fire
-        timetableDao.getCoursesForTimetable(timetableId).forEach { course ->
+        courses.forEach { course ->
             alarmScheduler.cancelAlarmsForCourse(course.id)
         }
+        clearCourseStatesForSections(courses, changedSections)
         liveUpdateCoordinator.syncAll(
             nowMillis = System.currentTimeMillis(),
             forceAlert = false,
@@ -251,6 +301,13 @@ class TimetableRepository(
                 active.copy(totalWeeks = maxImportedWeek.coerceIn(1, CourseEntity.MAX_TOTAL_WEEKS)),
             )
         }
+        val preImportTimes = if (sectionTimes.isNotEmpty() || !replaceExisting) {
+            timetableDao.getSectionTimes(active.id)
+                .ifEmpty { CourseColorPalette.defaultSectionTimes(active.id) }
+                .associateBy { it.sectionNumber }
+        } else {
+            emptyMap()
+        }
         if (replaceExisting) {
             timetableDao.getCoursesForTimetable(active.id).forEach {
                 alarmScheduler.cancelAlarmsForCourse(it.id)
@@ -261,7 +318,13 @@ class TimetableRepository(
         }
         if (sectionTimes.isNotEmpty()) {
             val normalized = BellScheduleGenerator.normalize(sectionTimes, active.id)
+            val changedSections = computeChangedSectionNumbers(preImportTimes, normalized)
             timetableDao.replaceSectionTimes(active.id, normalized)
+            if (!replaceExisting && changedSections.isNotEmpty()) {
+                val existingCourses = timetableDao.getCoursesForTimetable(active.id)
+                existingCourses.forEach { alarmScheduler.cancelAlarmsForCourse(it.id) }
+                clearCourseStatesForSections(existingCourses, changedSections)
+            }
         } else {
             val maxImportedSection = sanitized.maxOfOrNull { it.endSection } ?: 0
             val currentTimes = getActiveSectionTimes()
@@ -276,6 +339,37 @@ class TimetableRepository(
         }
         liveUpdateCoordinator.syncAll(rescheduleAlarms = true)
         return sanitized.size
+    }
+
+    private fun computeChangedSectionNumbers(
+        existingByNum: Map<Int, SectionTimeEntity>,
+        updated: List<SectionTimeEntity>,
+    ): Set<Int> {
+        val updatedByNum = updated.associateBy { it.sectionNumber }
+        return (existingByNum.keys + updatedByNum.keys).filter { sectionNumber ->
+            val oldSlot = existingByNum[sectionNumber]
+            val newSlot = updatedByNum[sectionNumber]
+            oldSlot == null ||
+                newSlot == null ||
+                oldSlot.startHour != newSlot.startHour ||
+                oldSlot.startMinute != newSlot.startMinute ||
+                oldSlot.endHour != newSlot.endHour ||
+                oldSlot.endMinute != newSlot.endMinute
+        }.toSet()
+    }
+
+    private suspend fun clearCourseStatesForSections(
+        courses: List<CourseEntity>,
+        changedSections: Set<Int>,
+    ) {
+        if (changedSections.isEmpty() || courses.isEmpty()) return
+        val affectedIds = courses
+            .filter { course -> (course.startSection..course.endSection).any { it in changedSections } }
+            .map { it.id }
+            .distinct()
+        affectedIds.chunked(500).forEach { chunk ->
+            timetableDao.deleteCourseStatesForCourseIds(chunk)
+        }
     }
 
     suspend fun buildFullBackupJson(): String {
@@ -358,6 +452,7 @@ class TimetableRepository(
         timetableDao.getAllCourses().forEach { alarmScheduler.cancelAlarmsForCourse(it.id) }
         scheduleDao.getAllSchedules().forEach { alarmScheduler.cancelAlarmsForSchedule(it.id) }
         scheduleDao.deleteAllSchedules()
+        timetableDao.deleteAllCourseStates()
         timetableDao.deleteAllTimetables()
 
         val idMapping = mutableMapOf<Long, Long>()

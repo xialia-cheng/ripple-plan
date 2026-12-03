@@ -30,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -115,12 +116,18 @@ class ScheduleGuardService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_GUARD) {
-            lastKnownGuardEnabled = false
-            phaseBoundaryJob?.cancel()
-            liveActivityObserverJob?.cancel()
-            stopForegroundAndSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP_GUARD -> {
+                lastKnownGuardEnabled = false
+                phaseBoundaryJob?.cancel()
+                liveActivityObserverJob?.cancel()
+                stopForegroundAndSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH_GUARD -> {
+                refreshGuardStateImmediate()
+                return START_STICKY
+            }
         }
 
         val initialText = lastPostedStatusText.ifBlank { getString(R.string.guard_notification_idle) }
@@ -172,20 +179,44 @@ class ScheduleGuardService : Service() {
         liveActivityObserverJob?.cancel()
         val app = applicationContext as? ScheduleApp ?: return
         liveActivityObserverJob = serviceScope.launch {
-            app.container.liveUpdateManager.activeLiveActivity.collect { item ->
-                if (item == null || !lastKnownGuardEnabled) return@collect
-                val now = System.currentTimeMillis()
-                val nextBoundary = listOf(item.startTimeMillis, item.endTimeMillis)
-                    .filter { it > now }
-                    .minOrNull()
-                if (nextBoundary != null) {
-                    val currentArmed = lastScheduledBoundaryMillis
-                    if (currentArmed == 0L || currentArmed <= now || nextBoundary < currentArmed) {
-                        schedulePhaseBoundaryPatrol(nextBoundary)
+            app.container.liveUpdateManager.activeLiveActivity
+                .drop(1)
+                .collect {
+                    if (!lastKnownGuardEnabled) return@collect
+                    syncMutex.withLock {
+                        refreshGuardSnapshotLocked(System.currentTimeMillis())
                     }
                 }
+        }
+    }
+
+    private fun refreshGuardStateImmediate() {
+        serviceScope.launch {
+            syncMutex.withLock {
+                val app = applicationContext as? ScheduleApp ?: return@withLock
+                val settings = runCatching {
+                    app.container.preferencesRepository.settings.first()
+                }.getOrNull()
+                if (settings != null) {
+                    lastKnownGuardEnabled = settings.backgroundGuardEnabled
+                    if (!settings.backgroundGuardEnabled) {
+                        phaseBoundaryJob?.cancel()
+                        stopForegroundAndSelf()
+                        return@withLock
+                    }
+                }
+                refreshGuardSnapshotLocked(System.currentTimeMillis())
             }
         }
+    }
+
+    private suspend fun refreshGuardSnapshotLocked(nowMillis: Long) {
+        val snapshot = resolveGuardSnapshot(applicationContext, nowMillis)
+        if (snapshot.statusText != lastPostedStatusText) {
+            lastPostedStatusText = snapshot.statusText
+            updateGuardNotification(snapshot.statusText)
+        }
+        schedulePhaseBoundaryPatrol(snapshot.nextBoundaryMillis)
     }
 
     private fun promoteToForeground(statusText: String): Boolean {
@@ -492,6 +523,17 @@ class ScheduleGuardService : Service() {
                 ContextCompat.startForegroundService(appContext, intent)
                 true
             }.getOrDefault(false)
+        }
+
+        fun refreshIfRunning(context: Context) {
+            if (!isRunning) return
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, ScheduleGuardService::class.java).apply {
+                action = ACTION_REFRESH_GUARD
+            }
+            runCatching {
+                appContext.startService(intent)
+            }
         }
 
         fun stop(context: Context) {

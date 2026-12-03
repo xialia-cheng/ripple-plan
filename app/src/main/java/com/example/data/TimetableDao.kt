@@ -102,6 +102,18 @@ interface TimetableDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCourseState(state: CourseOccurrenceStateEntity)
 
+    @Query("DELETE FROM course_occurrence_states WHERE courseId = :courseId")
+    suspend fun deleteCourseStatesForCourse(courseId: Long)
+
+    @Query("DELETE FROM course_occurrence_states WHERE courseId IN (:courseIds)")
+    suspend fun deleteCourseStatesForCourseIds(courseIds: List<Long>)
+
+    @Query("DELETE FROM course_occurrence_states WHERE courseId IN (SELECT id FROM courses WHERE timetableId = :timetableId)")
+    suspend fun deleteCourseStatesForTimetable(timetableId: Long)
+
+    @Query("DELETE FROM course_occurrence_states")
+    suspend fun deleteAllCourseStates()
+
     // --- Study Tasks ---
     @Query("SELECT * FROM study_tasks ORDER BY isCompleted ASC, createdAtMillis DESC")
     fun observeStudyTasks(): Flow<List<StudyTaskEntity>>
@@ -117,6 +129,7 @@ interface TimetableDao {
 
     @Transaction
     suspend fun replaceTimetableCourses(timetableId: Long, courses: List<CourseEntity>) {
+        deleteCourseStatesForTimetable(timetableId)
         deleteCoursesForTimetable(timetableId)
         insertCourses(courses.map { it.copy(id = 0L, timetableId = timetableId) })
     }

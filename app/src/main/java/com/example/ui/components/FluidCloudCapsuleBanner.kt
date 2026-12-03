@@ -119,7 +119,7 @@ fun FluidCloudCapsuleBanner(
     )
 
     val chipText = item.capsuleChipText(nowMillis)
-    val locationText = item.rawLocationName()
+    val locationText = if (item.showLocation) item.rawLocationName() else ""
     val phaseLabel = when {
         item.sourceType == LiveActivitySourceType.FOCUS && item.isBreakPhase -> "实况通知 · 专注休息"
         item.sourceType == LiveActivitySourceType.FOCUS -> "实况通知 · 沉浸专注"
